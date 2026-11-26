@@ -12,7 +12,9 @@ class SourceSerializer(serializers.ModelSerializer):
         fields = ['id', 'file_path', 'filename']
 
 class ArticleSerializer(serializers.ModelSerializer):
-
+    assigned_reviewers = serializers.IntegerField(read_only=True, default=0)
+    completed_reviews = serializers.IntegerField(read_only=True, default=0)   
+    average_score = serializers.FloatField(read_only=True, allow_null=True)
     # Lectura
     session = SessionSerializer(read_only=True)
     authors = UserSerializer(many=True, read_only=True)
@@ -45,7 +47,10 @@ class ArticleSerializer(serializers.ModelSerializer):
             'authors', 'corresponding_author',
             'authors_ids', 'corresponding_author_id',
             'session', 'session_id',
-            'sources' # <- Añadido aquí
+            'sources', # <- Añadido aquí
+            'assigned_reviewers',
+            'completed_reviews',
+            'average_score',
         ]
 
     def validate(self, attrs):

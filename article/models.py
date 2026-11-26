@@ -1,10 +1,31 @@
 from user.models import User
 from django.db import models
-from django.db.models import Avg
+from django.db.models import Avg, Count, Q
 from conference_session.models import Session
 
 # Querys personalizadas
 class ArticleQuerySet(models.QuerySet):
+
+    def with_review_counts(self):
+        return self.annotate(
+            assigned_reviewers=Count(
+                "reviewassignment",
+                filter=Q(reviewassignment__deleted=False),
+                distinct=True,
+            ),
+            completed_reviews=Count(
+                "reviewassignment",
+                filter=Q(
+                    reviewassignment__deleted=False,
+                    reviewassignment__reviewed=True,
+                ),
+                distinct=True,
+            ),
+            average_score=Avg(
+                "review__score",
+                filter=Q(review__is_published=True),
+            ),
+        )
 
     def fully_reviewed_by_session(self, session):
         #Retorna artículos de una sesión con todas sus asignaciones revisadas,

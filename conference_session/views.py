@@ -25,14 +25,14 @@ class SessionViewSet(viewsets.ModelViewSet):
         return queryset
 
     @action(
-        detail=True,
-        methods=['get'],
-        url_path='articles'
+    detail=True,
+    methods=['get'],
+    url_path='articles'
     )
     def articles(self, request, pk=None):
         session = self.get_object()
 
-        articles = Article.objects.filter(session=session)
+        articles = Article.objects.with_review_counts().filter(session=session)
 
         serializer = ArticleSerializer(articles, many=True)
 
