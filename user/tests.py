@@ -15,9 +15,11 @@ from notification.models import Notification
 from chair.models import ReviewAssignment
 from user.appeals import APPEAL_TOKEN_MAX_AGE, make_appeal_token
 from mailing.models import EmailLog
-from user.models import AccountAppeal, ChairReplacementRequest, User
+from user.models import AccountAppeal, ChairReplacementRequest, User, UserDisableRecord
 import time
 from unittest import mock
+
+DISABLE_REASON = 'Cuenta compartida entre varias personas.'
 
 
 class UserTestCase(TestCase):
@@ -66,6 +68,9 @@ class GetUserListAPITests(UserTestCase):
             'affiliation': 'UNLP',
             'role': 'user',
             'is_active': True,
+            'disabled_reason': None,
+            'disabled_at': None,
+            'disabled_by': None,
         })
 
     def test_admin_list_includes_inactive_users(self):
@@ -111,7 +116,7 @@ class UpdateUserStatusAPITests(UserTestCase):
         return reverse('update-user-status', args=[user.id])
 
     def test_admin_disables_user(self):
-        response = self.client.patch(self.url(self.user), {'is_active': False}, format='json')
+        response = self.client.patch(self.url(self.user), {'is_active': False, 'reason': DISABLE_REASON}, format='json')
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()['user']['is_active'])
@@ -129,7 +134,7 @@ class UpdateUserStatusAPITests(UserTestCase):
         self.assertTrue(self.user.is_active)
 
     def test_admin_cannot_disable_own_account(self):
-        response = self.client.patch(self.url(self.admin), {'is_active': False}, format='json')
+        response = self.client.patch(self.url(self.admin), {'is_active': False, 'reason': DISABLE_REASON}, format='json')
 
         self.assertEqual(response.status_code, 400)
         self.admin.refresh_from_db()
@@ -144,7 +149,7 @@ class UpdateUserStatusAPITests(UserTestCase):
 
     def test_unknown_user_returns_not_found(self):
         response = self.client.patch(
-            reverse('update-user-status', args=[9999]), {'is_active': False}, format='json'
+            reverse('update-user-status', args=[9999]), {'is_active': False, 'reason': DISABLE_REASON}, format='json'
         )
 
         self.assertEqual(response.status_code, 404)
@@ -152,7 +157,7 @@ class UpdateUserStatusAPITests(UserTestCase):
     def test_common_user_gets_forbidden(self):
         self.authenticate(self.create_user('other@example.com'))
 
-        response = self.client.patch(self.url(self.user), {'is_active': False}, format='json')
+        response = self.client.patch(self.url(self.user), {'is_active': False, 'reason': DISABLE_REASON}, format='json')
 
         self.assertEqual(response.status_code, 403)
         self.user.refresh_from_db()
@@ -309,7 +314,7 @@ class DisableUserChairsTests(UserTestCase):
 
     def disable(self):
         return self.client.patch(
-            reverse('update-user-status', args=[self.user.id]), {'is_active': False}, format='json'
+            reverse('update-user-status', args=[self.user.id]), {'is_active': False, 'reason': DISABLE_REASON}, format='json'
         )
 
     def test_user_without_chair_roles_can_be_disabled(self):
@@ -469,7 +474,7 @@ class DisableReviewerTests(UserTestCase):
 
     def disable(self):
         return self.client.patch(
-            reverse('update-user-status', args=[self.reviewer.id]), {'is_active': False}, format='json'
+            reverse('update-user-status', args=[self.reviewer.id]), {'is_active': False, 'reason': DISABLE_REASON}, format='json'
         )
 
     def disabled_notifications(self, user=None):
@@ -874,7 +879,7 @@ class ChairReplacementRequestTests(UserTestCase):
         self.other.save()
 
         response = self.client.patch(
-            reverse('update-user-status', args=[self.user.id]), {'is_active': False}, format='json'
+            reverse('update-user-status', args=[self.user.id]), {'is_active': False, 'reason': DISABLE_REASON}, format='json'
         )
 
         self.assertEqual(response.status_code, 200)
@@ -1105,4 +1110,128 @@ class AccountAppealTests(UserTestCase):
             reverse('account-appeal-respond', args=[AccountAppeal.objects.get().id]), {'response': 'x'}, format='json'
         )
         self.assertEqual(response.status_code, 403)
+
+
+# Grupo 3 (2026): motivo de la deshabilitación
+class DisableReasonTests(UserTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = self.create_user('admin@example.com', role='admin', full_name='Admin')
+        self.user = self.create_user('user@example.com', full_name='Ana')
+        self.user.set_password('clave-de-prueba-123')
+        self.user.save()
+        self.authenticate(self.admin)
+
+    def set_status(self, is_active, **extra):
+        return self.client.patch(
+            reverse('update-user-status', args=[self.user.id]), {'is_active': is_active, **extra}, format='json'
+        )
+
+    def test_disable_requires_a_reason(self):
+        for body in ({}, {'reason': ''}, {'reason': '   abc  '}, {'reason': 'x' * 501}, {'reason': 5}):
+            with self.subTest(body=body):
+                response = self.set_status(False, **body)
+
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()['code'], 'invalid_disable_reason')
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+        self.assertFalse(UserDisableRecord.objects.exists())
+
+    def test_disable_saves_reason_author_and_date(self):
+        response = self.set_status(False, reason='  ' + DISABLE_REASON + '  ')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()['user']
+        self.assertEqual(data['disabled_reason'], DISABLE_REASON)
+        self.assertEqual(data['disabled_by'], 'Admin')
+        self.assertIsNotNone(data['disabled_at'])
+        record = UserDisableRecord.objects.get()
+        self.assertEqual((record.user, record.disabled_by, record.reason), (self.user, self.admin, DISABLE_REASON))
+        self.assertIsNone(record.enabled_at)
+
+    def test_enable_does_not_require_reason_and_closes_the_record(self):
+        self.set_status(False, reason=DISABLE_REASON)
+
+        response = self.set_status(True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['user']['disabled_reason'])
+        record = UserDisableRecord.objects.get()
+        self.assertIsNotNone(record.enabled_at)
+        self.assertEqual(record.enabled_by, self.admin)
+
+    def test_history_is_kept_and_only_the_current_reason_is_shown(self):
+        self.set_status(False, reason='Primer motivo de prueba')
+        self.set_status(True)
+        self.set_status(False, reason='Segundo motivo de prueba')
+
+        users = self.client.get(reverse('users-list')).json()
+
+        ana = next(user for user in users if user['email'] == 'user@example.com')
+        self.assertEqual(ana['disabled_reason'], 'Segundo motivo de prueba')
+        self.assertEqual(ana['disabled_by'], 'Admin')
+        self.assertEqual(UserDisableRecord.objects.filter(user=self.user).count(), 2)
+
+    def test_user_list_does_not_repeat_queries_per_user(self):
+        for index in range(5):
+            self.create_user(f'disabled{index}@example.com', is_active=False).disable_records.create(
+                reason=DISABLE_REASON, disabled_by=self.admin
+            )
+
+        with CaptureQueriesContext(connection) as queries:
+            self.client.get(reverse('users-list'))
+        with_five = len(queries)
+
+        self.create_user('disabled5@example.com', is_active=False).disable_records.create(
+            reason=DISABLE_REASON, disabled_by=self.admin
+        )
+        with CaptureQueriesContext(connection) as queries:
+            self.client.get(reverse('users-list'))
+
+        self.assertEqual(len(queries), with_five)
+
+    def test_user_disabled_before_this_feature_has_null_reason(self):
+        self.user.is_active = False
+        self.user.save()
+
+        users = self.client.get(reverse('users-list')).json()
+
+        ana = next(user for user in users if user['email'] == 'user@example.com')
+        self.assertIsNone(ana['disabled_reason'])
+        self.assertIsNone(ana['disabled_at'])
+
+    def test_login_never_reveals_the_reason(self):
+        # El usuario conoce el motivo pidiéndolo por el soporte, no en el login.
+        self.set_status(False, reason=DISABLE_REASON)
+        self.client.credentials()
+
+        for password, expected_status in (('clave-de-prueba-123', 403), ('otra', 401)):
+            with self.subTest(password=password):
+                response = self.client.post(
+                    reverse('login'), {'email': 'user@example.com', 'password': password}, format='json'
+                )
+
+                self.assertEqual(response.status_code, expected_status)
+                self.assertNotIn('disabled_reason', response.json())
+                self.assertNotIn(DISABLE_REASON, response.content.decode())
+
+    def test_admin_sees_the_reason_in_the_appeal(self):
+        self.set_status(False, reason=DISABLE_REASON)
+        self.client.credentials()
+        token = self.client.post(
+            reverse('login'), {'email': 'user@example.com', 'password': 'clave-de-prueba-123'}, format='json'
+        ).json()['appeal_token']
+        self.client.post(
+            reverse('account-appeal'),
+            {'appeal_token': token, 'reason': 'motivo', 'message': 'Quiero saber por qué me deshabilitaron.'},
+            format='json',
+        )
+        self.authenticate(self.admin)
+
+        data = next(n for n in self.client.get(reverse('user-notifications')).json() if n['appeal'])
+
+        self.assertEqual(data['appeal']['disabled_reason'], DISABLE_REASON)
+        self.assertEqual(data['appeal']['disabled_by'], 'Admin')
+        self.assertIsNotNone(data['appeal']['disabled_at'])
 

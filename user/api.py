@@ -21,7 +21,18 @@ from .serializers import UserSerializer
 from rest_framework.permissions import AllowAny
 from .permissions import IsAdminUser
 from .middleware import ACCOUNT_DISABLED_ERROR
-from .disable import ChairConflictError, disable_user, get_disable_check
+from .disable import (
+    DISABLE_REASON_MAX_LENGTH,
+    DISABLE_REASON_MIN_LENGTH,
+    ChairConflictError,
+    clean_disable_reason,
+    close_disable_records,
+    current_disable_record,
+    current_disable_records_by_user,
+    disable_reason_data,
+    disable_user,
+    get_disable_check,
+)
 from .chair_requests import ChairRequestError, pending_request_data, request_conference_chair
 from .appeals import (
     AppealError,
@@ -85,6 +96,7 @@ class LoginAPI(APIView):
         disabled_user = User.objects.filter(email=email, is_active=False).first() if email and password else None
         if disabled_user and disabled_user.check_password(password):
             # Grupo 3 (2026): appeal_token habilita a enviar un reclamo al admin.
+            # El motivo de la deshabilitación no se devuelve: el usuario lo pide por el soporte.
             return JsonResponse(
                 {**ACCOUNT_DISABLED_ERROR, 'appeal_token': make_appeal_token(disabled_user)}, status=403
             )
@@ -117,7 +129,8 @@ class GetUserListAPI(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        usuarios = User.objects.all().order_by('full_name', 'id')
+        usuarios = list(User.objects.all().order_by('full_name', 'id'))
+        disable_records = current_disable_records_by_user(usuarios)  # Grupo 3 (2026): motivo de deshabilitación
         usuarios_data = [
             {
                 'id': usuario.id,
@@ -126,6 +139,7 @@ class GetUserListAPI(APIView):
                 'affiliation': usuario.affiliation,
                 'role': usuario.role,
                 'is_active': usuario.is_active,
+                **disable_reason_data(disable_records.get(usuario.id)),
             } for usuario in usuarios
         ]
         return JsonResponse(usuarios_data, safe=False, status=200)
@@ -157,16 +171,29 @@ class UpdateUserStatusAPI(APIView):
         if not is_active and user.id == request.user_id:
             return JsonResponse({'error': 'No podés deshabilitar tu propia cuenta.'}, status=400)
 
+        # Grupo 3 (2026): al deshabilitar, el motivo es obligatorio (lo ve el admin y el usuario).
+        reason = None
+        if not is_active:
+            reason = clean_disable_reason(request.data.get('reason'))
+            if reason is None:
+                return JsonResponse({
+                    'error': f'El motivo es obligatorio y debe tener entre {DISABLE_REASON_MIN_LENGTH} '
+                             f'y {DISABLE_REASON_MAX_LENGTH} caracteres.',
+                    'code': 'invalid_disable_reason',
+                }, status=400)
+
+        admin = User.objects.filter(pk=request.user_id).first()
         summary = {}
         with transaction.atomic():
             if is_active:
                 # Al rehabilitar solo cambia el estado: no se restauran roles.
                 user.is_active = True
                 user.save(update_fields=['is_active'])
-                resolve_user_appeals(user, User.objects.filter(pk=request.user_id).first())
+                close_disable_records(user, admin)
+                resolve_user_appeals(user, admin)
             else:
                 try:
-                    summary = disable_user(user)
+                    summary = disable_user(user, reason, admin)
                 except ChairConflictError as error:
                     return JsonResponse({
                         'error': 'No se puede deshabilitar al usuario: es el único chair de las siguientes conferencias o sesiones.',
@@ -182,6 +209,7 @@ class UpdateUserStatusAPI(APIView):
                 'affiliation': user.affiliation,
                 'role': user.role,
                 'is_active': user.is_active,
+                **disable_reason_data(current_disable_record(user)),
             },
             **summary,
         }, status=200)
