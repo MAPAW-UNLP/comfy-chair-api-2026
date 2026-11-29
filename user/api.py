@@ -30,7 +30,11 @@ from .appeals import (
     create_appeal,
     get_user_from_appeal_token,
     make_appeal_token,
+    resolve_appeal,
+    resolve_user_appeals,
+    send_appeal_response,
 )
+from .models import AccountAppeal
 from conference_session.models import Session
 
 class UserRegisterAPI(generics.CreateAPIView):
@@ -159,6 +163,7 @@ class UpdateUserStatusAPI(APIView):
                 # Al rehabilitar solo cambia el estado: no se restauran roles.
                 user.is_active = True
                 user.save(update_fields=['is_active'])
+                resolve_user_appeals(user, User.objects.filter(pk=request.user_id).first())
             else:
                 try:
                     summary = disable_user(user)
@@ -201,6 +206,43 @@ class AccountAppealAPI(APIView):
             'message': 'Reclamo enviado. El administrador te responderá por correo.',
             'id': appeal.id,
         }, status=201)
+
+
+# Grupo 3 (2026): el admin marca el reclamo como resuelto.
+class ResolveAccountAppealAPI(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, appeal_id):
+        appeal = AccountAppeal.objects.select_related('user').filter(pk=appeal_id).first()
+        if appeal is None:
+            return JsonResponse({'error': 'Reclamo no encontrado'}, status=404)
+
+        resolve_appeal(appeal, User.objects.get(pk=request.user_id))
+        return JsonResponse({
+            'id': appeal.id,
+            'resolved_at': appeal.resolved_at.isoformat(),
+        }, status=200)
+
+
+# Grupo 3 (2026): el admin responde el reclamo y se envía por correo al usuario.
+class RespondAccountAppealAPI(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, appeal_id):
+        appeal = AccountAppeal.objects.select_related('user').filter(pk=appeal_id).first()
+        if appeal is None:
+            return JsonResponse({'error': 'Reclamo no encontrado'}, status=404)
+
+        try:
+            send_appeal_response(appeal, request.data.get('response'), User.objects.get(pk=request.user_id))
+        except AppealError as error:
+            return JsonResponse({'error': str(error), 'code': error.code}, status=error.status)
+
+        return JsonResponse({
+            'id': appeal.id,
+            'resolved_at': appeal.resolved_at.isoformat(),
+            'response_sent_at': appeal.response_sent_at.isoformat(),
+        }, status=200)
 
 
 class ChairReplacementRequestAPI(APIView):

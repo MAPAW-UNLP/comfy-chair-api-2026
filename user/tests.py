@@ -14,6 +14,7 @@ from reviewer.models import Bid, Review
 from notification.models import Notification
 from chair.models import ReviewAssignment
 from user.appeals import APPEAL_TOKEN_MAX_AGE, make_appeal_token
+from mailing.models import EmailLog
 from user.models import AccountAppeal, ChairReplacementRequest, User
 import time
 from unittest import mock
@@ -998,3 +999,110 @@ class AccountAppealTests(UserTestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['code'], 'invalid_message')
+
+    def test_admin_resolves_appeal_for_all_admins(self):
+        self.send_appeal()
+        appeal = AccountAppeal.objects.get()
+        self.authenticate(self.admin)
+
+        response = self.client.post(reverse('account-appeal-resolve', args=[appeal.id]))
+
+        self.assertEqual(response.status_code, 200)
+        appeal.refresh_from_db()
+        self.assertIsNotNone(appeal.resolved_at)
+        self.assertEqual(appeal.resolved_by, self.admin)
+        self.assertFalse(Notification.objects.filter(appeal=appeal, read=False).exists())
+        # Una vez resuelto, puede volver a reclamar
+        self.assertEqual(self.send_appeal().status_code, 201)
+
+    def test_common_user_cannot_resolve(self):
+        self.send_appeal()
+        common = self.create_user('common@example.com')
+        self.authenticate(common)
+
+        response = self.client.post(reverse('account-appeal-resolve', args=[AccountAppeal.objects.get().id]))
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_resolve_missing_appeal(self):
+        self.authenticate(self.admin)
+        self.assertEqual(self.client.post(reverse('account-appeal-resolve', args=[999])).status_code, 404)
+
+    def test_re_enabling_user_resolves_pending_appeal(self):
+        self.send_appeal()
+        self.authenticate(self.admin)
+
+        response = self.client.patch(
+            reverse('update-user-status', args=[self.user.id]), {'is_active': True}, format='json'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(AccountAppeal.objects.get().resolved_at)
+
+    # Opción 1: respuesta por correo (en tests Django usa el backend locmem)
+    def test_admin_response_is_emailed_and_resolves_appeal(self):
+        from django.core import mail
+        self.send_appeal()
+        appeal = AccountAppeal.objects.get()
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            reverse('account-appeal-respond', args=[appeal.id]),
+            {'response': 'Revisamos tu caso y vamos a rehabilitar tu cuenta.'}, format='json',
+        )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['user@example.com'])
+        self.assertIn('Hola Ana Deshabilitada', mail.outbox[0].body)
+        self.assertIn('> ' + self.MESSAGE, mail.outbox[0].body)
+        self.assertIn('Tu consulta (Solicitar la habilitación)', mail.outbox[0].body)
+        appeal.refresh_from_db()
+        self.assertIsNotNone(appeal.response_sent_at)
+        self.assertEqual(appeal.response_email.status, EmailLog.Status.SENT)
+        self.assertEqual(appeal.response_email.user, self.user)
+        self.assertIsNotNone(appeal.resolved_at)
+        self.assertFalse(Notification.objects.filter(appeal=appeal, read=False).exists())
+
+        again = self.client.post(
+            reverse('account-appeal-respond', args=[appeal.id]), {'response': 'Otra'}, format='json'
+        )
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_empty_response_is_rejected(self):
+        self.send_appeal()
+        self.authenticate(self.admin)
+        response = self.client.post(
+            reverse('account-appeal-respond', args=[AccountAppeal.objects.get().id]), {'response': '  '}, format='json'
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['code'], 'invalid_response')
+
+    def test_smtp_failure_keeps_appeal_pending(self):
+        from smtplib import SMTPException
+        self.send_appeal()
+        appeal = AccountAppeal.objects.get()
+        self.authenticate(self.admin)
+
+        with mock.patch('mailing.services.EmailMultiAlternatives.send', side_effect=SMTPException('caído')):
+            response = self.client.post(
+                reverse('account-appeal-respond', args=[appeal.id]), {'response': 'Hola'}, format='json'
+            )
+
+        self.assertEqual(response.status_code, 502)
+        appeal.refresh_from_db()
+        self.assertIsNone(appeal.resolved_at)
+        self.assertIsNone(appeal.response_sent_at)
+        log = EmailLog.objects.get()
+        self.assertEqual(log.status, EmailLog.Status.FAILED)
+        self.assertIn('caído', log.error)
+
+    def test_common_user_cannot_respond(self):
+        self.send_appeal()
+        self.authenticate(self.create_user('common@example.com'))
+        response = self.client.post(
+            reverse('account-appeal-respond', args=[AccountAppeal.objects.get().id]), {'response': 'x'}, format='json'
+        )
+        self.assertEqual(response.status_code, 403)
+

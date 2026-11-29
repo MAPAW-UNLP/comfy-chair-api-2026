@@ -15,6 +15,8 @@ from .api import (
     DisableCheckAPI,
     ChairReplacementRequestAPI,
     AccountAppealAPI,
+    ResolveAccountAppealAPI,
+    RespondAccountAppealAPI,
 )
 
 urlpatterns = [
@@ -29,6 +31,8 @@ urlpatterns = [
     path('<int:user_id>/disable-check/', DisableCheckAPI.as_view(), name='user-disable-check'), # Creado por Grupo 3 (2026): qué pasaría al deshabilitar un usuario, solo para admin
     path('<int:user_id>/chair-requests/', ChairReplacementRequestAPI.as_view(), name='user-chair-requests'), # Creado por Grupo 3 (2026): pedir al chair de conferencia que reemplace al único chair de una sesión, solo para admin
     path('appeal/', AccountAppealAPI.as_view(), name='account-appeal'), # Creado por Grupo 3 (2026): reclamo de un usuario deshabilitado, público (requiere appeal_token del login)
+    path('appeals/<int:appeal_id>/resolve/', ResolveAccountAppealAPI.as_view(), name='account-appeal-resolve'), # Creado por Grupo 3 (2026): marcar reclamo como resuelto, solo para admin
+    path('appeals/<int:appeal_id>/respond/', RespondAccountAppealAPI.as_view(), name='account-appeal-respond'), # Creado por Grupo 3 (2026): responder un reclamo por correo, solo para admin
     path('update/', UpdateUserDataAPI.as_view(), name='update-user-data'),
     path('update-password/', UpdateUserPasswordAPI.as_view(), name='update-user-password'),
     path('sessions/<int:session_id>/reviewers/', GetSessionReviewersAPI.as_view(), name='session-reviewers'),
