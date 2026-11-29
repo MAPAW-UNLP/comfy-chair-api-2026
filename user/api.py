@@ -23,6 +23,14 @@ from .permissions import IsAdminUser
 from .middleware import ACCOUNT_DISABLED_ERROR
 from .disable import ChairConflictError, disable_user, get_disable_check
 from .chair_requests import ChairRequestError, pending_request_data, request_conference_chair
+from .appeals import (
+    AppealError,
+    clean_message,
+    clean_reason,
+    create_appeal,
+    get_user_from_appeal_token,
+    make_appeal_token,
+)
 from conference_session.models import Session
 
 class UserRegisterAPI(generics.CreateAPIView):
@@ -72,7 +80,10 @@ class LoginAPI(APIView):
         password = request.data.get("password")
         disabled_user = User.objects.filter(email=email, is_active=False).first() if email and password else None
         if disabled_user and disabled_user.check_password(password):
-            return JsonResponse(ACCOUNT_DISABLED_ERROR, status=403)
+            # Grupo 3 (2026): appeal_token habilita a enviar un reclamo al admin.
+            return JsonResponse(
+                {**ACCOUNT_DISABLED_ERROR, 'appeal_token': make_appeal_token(disabled_user)}, status=403
+            )
 
         return JsonResponse(
             {"error": "Email o contraseña incorrecto."},
@@ -169,6 +180,28 @@ class UpdateUserStatusAPI(APIView):
             },
             **summary,
         }, status=200)
+
+# Grupo 3 (2026): el usuario deshabilitado envía un reclamo (ruta pública).
+class AccountAppealAPI(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        try:
+            user = get_user_from_appeal_token(request.data.get('appeal_token'))
+            appeal = create_appeal(
+                user,
+                clean_message(request.data.get('message')),
+                clean_reason(request.data.get('reason')),
+            )
+        except AppealError as error:
+            return JsonResponse({'error': str(error), 'code': error.code}, status=error.status)
+
+        return JsonResponse({
+            'message': 'Reclamo enviado. El administrador te responderá por correo.',
+            'id': appeal.id,
+        }, status=201)
+
 
 class ChairReplacementRequestAPI(APIView):
     permission_classes = [IsAdminUser]

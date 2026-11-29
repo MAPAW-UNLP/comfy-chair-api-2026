@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 from django.contrib.auth.hashers import make_password
-from .models import User
+from .models import AccountAppeal, User
 from django.contrib.auth import authenticate
 
 class UserSerializer(serializers.ModelSerializer):
@@ -36,3 +36,20 @@ class LoginSerializer(serializers.Serializer):
 
         data["user"] = user
         return data
+
+
+# Grupo 3 (2026): datos del reclamo que ve el admin dentro de la notificación.
+class AccountAppealSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(source='user.id', read_only=True)
+    user_email = serializers.EmailField(source='user.email', read_only=True)
+    user_full_name = serializers.CharField(source='user.full_name', read_only=True)
+    user_is_active = serializers.BooleanField(source='user.is_active', read_only=True)
+    reason_label = serializers.CharField(source='get_reason_display', read_only=True)
+
+    class Meta:
+        model = AccountAppeal
+        fields = [
+            'id', 'user_id', 'user_email', 'user_full_name', 'user_is_active',
+            'reason', 'reason_label', 'message', 'created_at', 'resolved_at', 'response', 'response_sent_at',
+        ]
+        read_only_fields = fields

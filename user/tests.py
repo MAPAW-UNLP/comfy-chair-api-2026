@@ -13,7 +13,10 @@ from conference_session.models import Session
 from reviewer.models import Bid, Review
 from notification.models import Notification
 from chair.models import ReviewAssignment
-from user.models import ChairReplacementRequest, User
+from user.appeals import APPEAL_TOKEN_MAX_AGE, make_appeal_token
+from user.models import AccountAppeal, ChairReplacementRequest, User
+import time
+from unittest import mock
 
 
 class UserTestCase(TestCase):
@@ -889,3 +892,109 @@ class ChairReplacementRequestTests(UserTestCase):
 
         self.conference.chairs.set([self.inactive_conference_chair])
         self.assertFalse(self.session_conflict()['can_request_conference_chair'])
+
+
+# Grupo 3 (2026)
+class AccountAppealTests(UserTestCase):
+    MESSAGE = 'Creo que mi cuenta se deshabilitó por error, ¿pueden revisarla?'
+
+    def setUp(self):
+        super().setUp()
+        self.admin = self.create_user('admin@example.com', role='admin', full_name='Admin')
+        self.other_admin = self.create_user('admin2@example.com', role='admin', full_name='Admin 2')
+        self.inactive_admin = self.create_user('admin3@example.com', role='admin', is_active=False)
+        self.user = self.create_user('user@example.com', full_name='Ana Deshabilitada', is_active=False)
+        self.user.set_password('clave-de-prueba-123')
+        self.user.save()
+
+    def appeal_token_from_login(self):
+        response = self.client.post(
+            reverse('login'), {'email': 'user@example.com', 'password': 'clave-de-prueba-123'}, format='json'
+        )
+        self.assertEqual(response.status_code, 403)
+        return response.json()['appeal_token']
+
+    def send_appeal(self, token=None, message=MESSAGE, reason='habilitacion'):
+        return self.client.post(
+            reverse('account-appeal'),
+            {
+                'appeal_token': token if token is not None else self.appeal_token_from_login(),
+                'reason': reason,
+                'message': message,
+            },
+            format='json',
+        )
+
+    def test_login_of_disabled_user_includes_appeal_token(self):
+        self.assertTrue(self.appeal_token_from_login())
+
+    def test_wrong_password_does_not_return_appeal_token(self):
+        response = self.client.post(
+            reverse('login'), {'email': 'user@example.com', 'password': 'otra'}, format='json'
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn('appeal_token', response.json())
+
+    def test_appeal_is_public_and_notifies_active_admins(self):
+        response = self.send_appeal()  # sin header Authorization
+
+        self.assertEqual(response.status_code, 201, response.json())
+        appeal = AccountAppeal.objects.get()
+        self.assertEqual(appeal.user, self.user)
+        self.assertIsNone(appeal.resolved_at)
+        notifications = Notification.objects.filter(appeal=appeal)
+        self.assertEqual(set(notifications.values_list('user', flat=True)), {self.admin.id, self.other_admin.id})
+        self.assertTrue(all(n.related_user == self.user for n in notifications))
+
+    def test_admin_sees_appeal_data_in_notifications(self):
+        self.send_appeal()
+        self.authenticate(self.admin)
+
+        data = next(n for n in self.client.get(reverse('user-notifications')).json() if n['appeal'])
+
+        self.assertEqual(data['appeal']['user_email'], 'user@example.com')
+        self.assertEqual(data['appeal']['user_full_name'], 'Ana Deshabilitada')
+        self.assertEqual(data['appeal']['message'], self.MESSAGE)
+        self.assertEqual(data['appeal']['reason'], 'habilitacion')
+        self.assertEqual(data['appeal']['reason_label'], 'Solicitar la habilitación')
+        self.assertIn('Motivo: Solicitar la habilitación', data['message'])
+        self.assertIsNone(data['appeal']['resolved_at'])
+
+    def test_second_pending_appeal_is_rejected(self):
+        self.send_appeal()
+        response = self.send_appeal()
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['code'], 'appeal_pending')
+        self.assertEqual(AccountAppeal.objects.count(), 1)
+
+    def test_invalid_expired_or_missing_token_is_rejected(self):
+        self.assertEqual(self.send_appeal(token='falso').json()['code'], 'appeal_token_invalid')
+        self.assertEqual(self.send_appeal(token='').json()['code'], 'appeal_token_invalid')
+
+        token = make_appeal_token(self.user)
+        with mock.patch('django.core.signing.time.time', return_value=time.time() + APPEAL_TOKEN_MAX_AGE + 1):
+            response = self.send_appeal(token=token)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['code'], 'appeal_token_expired')
+
+    def test_active_user_cannot_appeal(self):
+        token = make_appeal_token(self.admin)
+        response = self.send_appeal(token=token)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['code'], 'account_not_disabled')
+
+    def test_invalid_reason_is_rejected_and_missing_reason_defaults_to_other(self):
+        response = self.send_appeal(reason='cualquiera')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['code'], 'invalid_reason')
+
+        self.assertEqual(self.send_appeal(reason='').status_code, 201)
+        self.assertEqual(AccountAppeal.objects.get().reason, 'otro')
+
+    def test_short_message_is_rejected(self):
+        response = self.send_appeal(message='   hola   ')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['code'], 'invalid_message')
