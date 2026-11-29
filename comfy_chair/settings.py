@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 import datetime
+import os
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -48,6 +49,7 @@ INSTALLED_APPS = [
     'reviewer',
     'chair',
     'notification.apps.NotificationConfig',
+    'mailing',
 ]
 
 MIDDLEWARE = [
@@ -149,3 +151,33 @@ AUTH_USER_MODEL = 'user.User'
 
 JWT_ALGORITHM = 'HS256'
 JWT_EXP_DELTA_SECONDS = 3600  # Una hora de expiración
+
+
+# Grupo 3 (2026): envío de emails (app mailing).
+# El proveedor se define solo con estas variables: pasar de Brevo a otro
+# proveedor SMTP es cambiar sus valores, sin tocar código.
+# Si no se define EMAIL_HOST, los emails se imprimen en la consola (desarrollo).
+def env_bool(name, default):
+    return os.environ.get(name, str(default)).lower() in ('1', 'true', 'yes')
+
+
+APP_NAME = os.environ.get('APP_NAME', 'Comfy Chair')
+
+EMAIL_HOST = os.environ.get('EMAIL_HOST', '')  # Brevo: smtp-relay.brevo.com
+EMAIL_BACKEND = os.environ.get(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.smtp.EmailBackend' if EMAIL_HOST
+    else 'django.core.mail.backends.console.EmailBackend',
+)
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))       # Brevo: 587, 2525 o 465
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')         # Brevo: el "Login" de SMTP & API
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '') # Brevo: una SMTP key (no una API key)
+EMAIL_USE_TLS = env_bool('EMAIL_USE_TLS', True)    # STARTTLS en 587/2525
+EMAIL_USE_SSL = env_bool('EMAIL_USE_SSL', False)   # solo con 465 (no activar junto con TLS)
+EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', '10'))
+# Tiene que ser un remitente verificado en el proveedor.
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', f'{APP_NAME} <no-reply@localhost>')
+# Opcional: a dónde llegan las respuestas de los usuarios (separadas por coma).
+EMAIL_REPLY_TO = [
+    address.strip() for address in os.environ.get('EMAIL_REPLY_TO', '').split(',') if address.strip()
+]
