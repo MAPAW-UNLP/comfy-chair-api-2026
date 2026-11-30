@@ -1,5 +1,6 @@
 import zipfile
 import io
+from datetime import date
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -14,7 +15,7 @@ from conference_session.models import (
     are_submission_periods_open,
     get_submission_period,
 )
-from .serializers import ArticleSerializer, ArticleDeletionRequestSerializer, ArticleHistorySerializer
+from .serializers import ArticleSerializer, ArticleDeletionRequestSerializer, ArticleHistorySerializer, ArticleFileSerializer
 from .permissions import IsArticleAuthor
 from .validators import ArticleCompletenessValidator
 from reviewer.conflicts import is_article_author
