@@ -164,7 +164,20 @@ class ReviewView(APIView):
             if reason:
                 return Response({"error": reason}, status=status.HTTP_403_FORBIDDEN)
             serializer.save()
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+            review = serializer.save()
+
+            ArticleHistory.objects.create(
+                article=review.article,
+                event_type='review_draft_saved',
+                created_by=review.reviewer,
+                metadata={
+                    'review_id': review.id,
+                },
+            )
+
+            return Response(ReviewSerializer(review).data, status=status.HTTP_201_CREATED)
+          #  return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -316,6 +329,15 @@ class ReviewUpdateDraftView(APIView):
         serializer = ReviewUpdateSerializer(review, data=request.data, partial=True)
         if serializer.is_valid():
             updated_review = serializer.save()
+            ArticleHistory.objects.create(
+                article=updated_review.article,
+                event_type='review_updated',
+                created_by=updated_review.reviewer,
+                metadata={
+                    'review_id': updated_review.id,
+                    'published': False,
+                },
+            )
             return Response(ReviewSerializer(updated_review).data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -346,6 +368,15 @@ class ReviewUpdatePublishedView(APIView):
 
         with transaction.atomic():
             updated_review = serializer.save()
+            ArticleHistory.objects.create(
+                article=updated_review.article,
+                event_type='review_updated',
+                created_by=updated_review.reviewer,
+                metadata={
+                    'review_id': updated_review.id,
+                    'published': True,
+                },
+            )
             last_version = review.versions.order_by("version_number").last()
             new_version_number = last_version.version_number + 1 if last_version else 1
 

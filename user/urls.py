@@ -13,7 +13,8 @@ from .api import (
     GetSessionReviewersAPI,
     UpdateUserStatusAPI,
     DisableCheckAPI,
-    ChairReplacementRequestAPI
+    ChairReplacementRequestAPI,
+    UserActivityAPI
 )
 
 urlpatterns = [
@@ -30,5 +31,7 @@ urlpatterns = [
     path('update/', UpdateUserDataAPI.as_view(), name='update-user-data'),
     path('update-password/', UpdateUserPasswordAPI.as_view(), name='update-user-password'),
     path('sessions/<int:session_id>/reviewers/', GetSessionReviewersAPI.as_view(), name='session-reviewers'),
+    path('activity/', UserActivityAPI.as_view(), name='global-activity'),
+    path('<int:user_id>/activity/', UserActivityAPI.as_view(), name='user-activity'),
 ]
 

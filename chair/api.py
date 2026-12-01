@@ -188,7 +188,8 @@ class CutoffSelectionAPI(APIView):
         Article.objects.filter(id__in=[a.id for a in rejected_articles]).update(status="rejected")
 
         #Crea evento en el historial.
-        createHistoryEvent(accepted_articles, rejected_articles)
+        #createHistoryEvent(accepted_articles, rejected_articles,)
+        createHistoryEvent(accepted_articles, rejected_articles, actor_id=getattr(request, 'user_id', None),)
                 
         response_data = {
             "session": session.title,

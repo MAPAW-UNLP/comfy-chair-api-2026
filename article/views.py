@@ -136,6 +136,21 @@ class ArticleViewSet(viewsets.ModelViewSet):
                     file_path=file,
                     filename=file.name
                 )
+            user = getattr(request, 'auth_user', None)
+
+            if user is None:
+                user_id = getattr(request, 'user_id', None)
+                user = User.objects.filter(pk=user_id).first()
+
+            ArticleHistory.objects.create(
+                article=instance,
+                event_type='article_edited',
+                created_by=user,
+                metadata={
+                    'title': instance.title,
+                    'status': instance.status,
+                },
+                )   
 
         return Response(self.get_serializer(instance).data)
 
