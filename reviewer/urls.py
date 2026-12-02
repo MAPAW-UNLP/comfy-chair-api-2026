@@ -1,7 +1,7 @@
 from django.urls import path
 # from .api import ArticleDetailView, ArticleListView
 from .api import BiddingUpdateView, BiddingView, ReviewPublishView, ReviewUpdateDraftView, ReviewUpdatePublishedView, ReviewerBidsView, ReviewerDetailView, ReviewView, ReviewDetailView, ReviewsArticleView, ReviewByReviewerView, ReviewsByReviewerIdView,ReviewVersionsView, ReviewerAssignmentsView, ReviewerInvitationsView, ReviewerInvitationDetailView, AcceptInvitationView, RejectInvitationView, ReviewerConferencesView, ReviewerArticleAssignmentView, InvitationNotificationsView, SessionPeriodsView, ConfidentialArticleReviewsView
-from .demo import DemoPeriodsView
+from .demo import DemoPeriodsView, DemoResetView
 urlpatterns = [
     path('reviewer/invitation-notifications/', InvitationNotificationsView.as_view(), name='reviewer-invitation-notifications'),
     path('reviewer/articles/<int:article_id>/assignment/', ReviewerArticleAssignmentView.as_view(), name='reviewer-article-assignment'),
@@ -29,5 +29,6 @@ urlpatterns = [
     path('reviewer/assignments/', ReviewerAssignmentsView.as_view(), name='reviewer-assignments'),
     path('reviewer/sessions/<int:session_id>/periods/', SessionPeriodsView.as_view(), name='reviewer-session-periods'),
     path('reviewer/demo/periods/', DemoPeriodsView.as_view(), name='reviewer-demo-periods'),
+    path('reviewer/demo/reset/', DemoResetView.as_view(), name='reviewer-demo-reset'),
 
 ]

@@ -5,6 +5,12 @@ from unittest import mock
 from django.urls import reverse
 from django.utils import timezone
 
+from article.models import ArticleHistory
+from chair.models import ReviewAssignment
+from notification.models import Notification
+from reviewer.demo import ASSIGNMENTS, BIDS, INVITATIONS, PREFIX
+from reviewer.models import Bid, Review, ReviewerInvitation, ReviewVersion
+
 from .base import ReviewerTestCase
 
 
@@ -118,3 +124,157 @@ class PeriodosDemoTests(DemoTestCase):
         self.patch({"title": "Otro título", "period": "bidding", "state": "open"})
         self.demo.refresh_from_db()
         self.assertEqual(self.demo.title, "[DEMO] Conferencia A")
+
+
+class ReinicioDemoTests(DemoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("reviewer-demo-reset")
+        self.autor = self.crear_usuario()
+        for item in INVITATIONS:
+            self.crear_conferencia(title=PREFIX + item["conference"])
+        self.articulos = {
+            titulo: self.crear_articulo(autor=self.autor, sesion=self.sesion, title=PREFIX + titulo)
+            for titulo in (*BIDS, *ASSIGNMENTS)
+        }
+
+    def reiniciar(self):
+        respuesta = self.cliente.post(self.url)
+        self.assertEqual(respuesta.status_code, 200)
+        return respuesta
+
+    def estado(self):
+        return {
+            "invitaciones": sorted(
+                ReviewerInvitation.objects.filter(reviewer=self.revisor).values_list(
+                    "conference__title", "status", "rejection_reason"
+                )
+            ),
+            "bids": sorted(Bid.objects.filter(reviewer=self.revisor).values_list("article__title", "choice")),
+            "asignaciones": sorted(
+                ReviewAssignment.objects.filter(reviewer=self.revisor).values_list(
+                    "article__title", "reviewed", "deleted"
+                )
+            ),
+            "reviews": sorted(
+                Review.objects.filter(reviewer=self.revisor).values_list(
+                    "article__title", "score", "opinion", "chair_comments", "is_published"
+                )
+            ),
+            "versiones": sorted(
+                ReviewVersion.objects.filter(review__reviewer=self.revisor).values_list(
+                    "version_number", "score"
+                )
+            ),
+            "notificaciones": sorted(
+                Notification.objects.filter(user=self.revisor).values_list("title", "read")
+            ),
+        }
+
+    def test_sin_token_401(self):
+        self.assertEqual(self.client.post(self.url).status_code, 401)
+
+    def test_modo_demo_apagado_404_y_no_borra(self):
+        with mock.patch.dict(os.environ, {"DEMO_MODE": ""}):
+            self.assertEqual(self.cliente.post(self.url).status_code, 404)
+        self.assertTrue(ReviewAssignment.objects.filter(reviewer=self.revisor, article=self.articulo).exists())
+
+    def test_no_revisor_de_demo_403(self):
+        self.assertEqual(self.cliente_de(self.crear_usuario()).post(self.url).status_code, 403)
+
+    def test_faltan_datos_de_demo_400_y_no_borra(self):
+        self.articulos["Microservicios orientados a eventos en Go"].delete()
+        respuesta = self.cliente.post(self.url)
+        self.assertEqual(respuesta.status_code, 400)
+        self.assertEqual(
+            respuesta.json(), {"error": "Faltan datos de demo. Corré seed_demo.py en el backend."}
+        )
+        self.assertTrue(ReviewAssignment.objects.filter(reviewer=self.revisor, article=self.articulo).exists())
+
+    def test_deja_el_estado_del_seed(self):
+        self.reiniciar()
+        estado = self.estado()
+        self.assertEqual(
+            [fila[1] for fila in estado["invitaciones"]],
+            [i["status"] for i in sorted(INVITATIONS, key=lambda i: PREFIX + i["conference"])],
+        )
+        self.assertEqual(estado["bids"], sorted((PREFIX + t, c) for t, c in BIDS.items()))
+        self.assertEqual(
+            estado["asignaciones"], sorted((PREFIX + t, r, False) for t, r in ASSIGNMENTS.items())
+        )
+        self.assertEqual(sorted(fila[-1] for fila in estado["reviews"]), [False, True, True])
+        self.assertEqual(estado["versiones"], [(1, 2), (2, 3)])
+        self.assertEqual(
+            len(estado["notificaciones"]), len(INVITATIONS) + len(BIDS) + len(ASSIGNMENTS)
+        )
+
+    def test_renueva_los_vencimientos(self):
+        self.reiniciar()
+        ReviewerInvitation.objects.filter(reviewer=self.revisor).update(
+            expires_at=timezone.now() - timedelta(days=30)
+        )
+        self.reiniciar()
+        vigente = ReviewerInvitation.objects.get(reviewer=self.revisor, conference__title="[DEMO] CACIC 2026")
+        vencida = ReviewerInvitation.objects.get(
+            reviewer=self.revisor, conference__title="[DEMO] SADIO 2025 (Vencida)"
+        )
+        self.assertFalse(vigente.is_expired())
+        self.assertTrue(vencida.is_expired())
+
+    def test_deshace_el_recorrido_del_tester_y_es_repetible(self):
+        self.reiniciar()
+        inicial = self.estado()
+        articulo = self.articulos["Estrategias de escalabilidad en bases de datos NoSQL"]
+        invitacion = ReviewerInvitation.objects.get(
+            reviewer=self.revisor, conference__title="[DEMO] CACIC 2026"
+        )
+        review = Review.objects.get(reviewer=self.revisor, article=articulo)
+        for respuesta in (
+            self.cliente.post(reverse("reviewer-invitation-accept", args=[invitacion.id])),
+            self.cliente.post("/api/bidding/", {"article": articulo.id, "choice": "Interesado"}, format="json"),
+            self.cliente.put(reverse("review-publish", args=[review.id])),
+        ):
+            self.assertLess(respuesta.status_code, 300, respuesta.content)
+        Notification.objects.filter(user=self.revisor).update(read=True)
+        self.assertNotEqual(self.estado(), inicial)
+
+        self.reiniciar()
+
+        self.assertEqual(self.estado(), inicial)
+        self.assertFalse(ArticleHistory.objects.filter(event_type="review_received").exists())
+
+    def test_no_toca_a_otros_ni_lo_que_no_es_demo(self):
+        otro = self.crear_usuario()
+        articulo_real = self.crear_articulo(sesion=self.crear_sesion(self.real))
+        articulo_demo = self.articulos["Compiladores Just-In-Time para WebAssembly"]
+        self.crear_asignacion(self.revisor, articulo_real)
+        review_real = self.crear_review(self.revisor, articulo_real)
+        self.crear_asignacion(otro, articulo_demo)
+        review_de_otro = self.crear_review(otro, articulo_demo, publicada=True)
+        bid_de_otro = Bid.objects.create(reviewer=otro, article=articulo_demo, choice="Quizás")
+        avisos_de_otro = Notification.objects.filter(user=otro).count()
+
+        self.reiniciar()
+
+        self.assertTrue(ReviewAssignment.objects.filter(reviewer=self.revisor, article=articulo_real).exists())
+        self.assertTrue(Review.objects.filter(id=review_real.id).exists())
+        self.assertTrue(Review.objects.filter(id=review_de_otro.id).exists())
+        self.assertTrue(Bid.objects.filter(id=bid_de_otro.id).exists())
+        self.assertEqual(Notification.objects.filter(user=otro).count(), avisos_de_otro)
+        self.real.refresh_from_db()
+        self.assertIsNone(self.real.bidding_end)
+
+    def test_deja_abiertos_los_dos_periodos(self):
+        self.cliente.patch(
+            reverse("reviewer-demo-periods"), {"period": "bidding", "state": "closed"}, format="json"
+        )
+        datos = self.reiniciar().json()
+        self.assertEqual(datos["bidding"]["state"], "open")
+        self.assertEqual(datos["review"]["state"], "open")
+        self.assertEqual(datos["bidding"]["end"], (self.hoy + timedelta(days=7)).isoformat())
+
+    def test_la_respuesta_no_expone_comentarios_confidenciales(self):
+        respuesta = self.reiniciar()
+        self.assertTrue(Review.objects.filter(chair_comments__contains="CONFIDENCIAL-CHAIR").exists())
+        self.assertNotIn(b"CONFIDENCIAL-CHAIR", respuesta.content)
+        self.assertNotIn(b"chair_comments", respuesta.content)
