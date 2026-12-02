@@ -254,6 +254,18 @@ class UserActivityAPI(APIView):
                 article__session__conference_id=conference_id,
             )
 
+        session_id = request.query_params.get('session_id')
+        if session_id not in (None, '', 'all'):
+            try:
+                session_id = int(session_id)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {'error': 'session_id debe ser un número entero'},
+                    status=400,
+                )
+
+            events = events.filter(article__session_id=session_id)
+
         days_param = request.query_params.get('days')
 
         if days_param not in (None, ''):
@@ -517,10 +529,21 @@ class ChairReplacementRequestAPI(APIView):
         }, status=201 if created else 200)
 
 class GetUserFullDataAPI(APIView):
-    def get(self, request):
-        user_id = getattr(request, 'user_id', None)
-        if not user_id:
+    def get(self, request, target_user_id=None):
+        requester_id = getattr(request, 'user_id', None)
+        if not requester_id:
             return JsonResponse({'error': 'Usuario no autenticado'}, status=401)
+
+        requester = User.objects.filter(pk=requester_id).first()
+        if requester is None:
+            return JsonResponse({'error': 'Usuario no autenticado'}, status=401)
+
+        user_id = target_user_id if target_user_id is not None else requester.id
+        if user_id != requester.id and requester.role != 'admin':
+            return JsonResponse(
+                {'error': 'No tenés permiso para consultar la participación de este usuario'},
+                status=403,
+            )
 
         try:
             usuario = User.objects.get(id=user_id)

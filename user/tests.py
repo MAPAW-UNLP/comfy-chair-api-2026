@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework.test import APIClient
-from article.models import Article
+from article.models import Article, ArticleHistory
 from conference.models import Conference
 from conference_session.models import Session
 from reviewer.models import Bid, Review
@@ -94,6 +94,130 @@ class GetUserListAPITests(UserTestCase):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 401)
+
+
+class TargetUserFullDataAPITests(UserTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = self.create_user('admin@example.com', role='admin')
+        self.target = self.create_user('participant@example.com')
+        today = date.today()
+        conference = Conference.objects.create(
+            title='Conferencia de participación',
+            description='Prueba de participación',
+            start_date=today,
+            end_date=today + timedelta(days=30),
+        )
+        self.session = Session.objects.create(
+            title='Sesión de participación',
+            deadline=conference.end_date,
+            capacity=10,
+            conference=conference,
+        )
+        article = Article.objects.create(
+            title='Artículo de participación',
+            corresponding_author=self.target,
+            session=self.session,
+        )
+        article.authors.add(self.target)
+        self.authenticate(self.admin)
+
+    def test_admin_can_load_target_users_conferences_and_sessions(self):
+        response = self.client.get(
+            reverse('target-user-full-data', args=[self.target.id])
+        )
+
+        self.assertEqual(response.status_code, 200)
+        conference = response.json()['conferences'][0]
+        self.assertEqual(conference['conference_name'], 'Conferencia de participación')
+        self.assertEqual(conference['sessions'][0]['session_id'], self.session.id)
+
+    def test_non_admin_cannot_load_another_users_participation(self):
+        self.authenticate(self.create_user('other@example.com'))
+
+        response = self.client.get(
+            reverse('target-user-full-data', args=[self.target.id])
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+
+class ActivitySessionFilterAPITests(UserTestCase):
+    def setUp(self):
+        super().setUp()
+        self.admin = self.create_user('admin@example.com', role='admin')
+        self.target = self.create_user('participant@example.com')
+        today = date.today()
+        self.conference = Conference.objects.create(
+            title='Conferencia de actividad',
+            description='Prueba de filtro de actividad',
+            start_date=today,
+            end_date=today + timedelta(days=30),
+        )
+        self.session = Session.objects.create(
+            title='Sesión filtrada',
+            deadline=self.conference.end_date,
+            capacity=10,
+            conference=self.conference,
+        )
+        other_conference = Conference.objects.create(
+            title='Otra conferencia de actividad',
+            description='Prueba de sesión incompatible',
+            start_date=today,
+            end_date=today + timedelta(days=30),
+        )
+        self.other_session = Session.objects.create(
+            title='Otra sesión',
+            deadline=other_conference.end_date,
+            capacity=10,
+            conference=other_conference,
+        )
+        self.article = Article.objects.create(
+            title='Artículo en sesión filtrada',
+            corresponding_author=self.target,
+            session=self.session,
+        )
+        self.other_article = Article.objects.create(
+            title='Artículo en otra sesión',
+            corresponding_author=self.target,
+            session=self.other_session,
+        )
+        ArticleHistory.objects.create(
+            article=self.article,
+            created_by=self.target,
+            event_type='draft_created',
+        )
+        ArticleHistory.objects.create(
+            article=self.other_article,
+            created_by=self.target,
+            event_type='submitted',
+        )
+        self.authenticate(self.admin)
+        self.url = reverse('user-activity', args=[self.target.id])
+
+    def test_activity_can_be_filtered_by_session(self):
+        response = self.client.get(self.url, {'session_id': self.session.id})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['count'], 1)
+        self.assertEqual(response.json()['results'][0]['article']['id'], self.article.id)
+
+    def test_session_filter_cannot_return_events_from_another_conference(self):
+        response = self.client.get(
+            self.url,
+            {
+                'conference_id': self.conference.id,
+                'session_id': self.other_session.id,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['count'], 0)
+
+    def test_invalid_session_filter_returns_bad_request(self):
+        response = self.client.get(self.url, {'session_id': 'invalid'})
+
+        self.assertEqual(response.status_code, 400)
 
 
 class UpdateUserStatusAPITests(UserTestCase):
