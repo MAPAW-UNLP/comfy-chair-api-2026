@@ -25,6 +25,7 @@ from .chair_requests import ChairRequestError, pending_request_data, request_con
 from conference_session.models import Session
 from article.models import Article, ArticleHistory
 from django.db.models import Count, OuterRef, Q, Subquery
+from django.utils import timezone
 
 class UserRegisterAPI(generics.CreateAPIView):
     queryset = User.objects.all()
@@ -166,6 +167,7 @@ class UserActivityAPI(APIView):
 
         events = ArticleHistory.objects.select_related(
             'created_by',
+            'reviewed_by',
             'article',
             'article__session',
             'article__session__conference',
@@ -215,8 +217,13 @@ class UserActivityAPI(APIView):
 
                 events = events.filter(chair_scope)
 
-            events = events.filter(created_by_id=target_user.id)
-
+            events = events.filter(
+                Q(created_by_id=target_user.id)
+                | Q(
+                    event_type='reviewer_assigned',
+                    reviewed_by_id=target_user.id,
+                )
+            )
         events = events.distinct().order_by('-created_at', '-id')
 
         search = request.query_params.get('search', '').strip()
@@ -226,6 +233,8 @@ class UserActivityAPI(APIView):
                 Q(article__title__icontains=search)
                 | Q(created_by__full_name__icontains=search)
                 | Q(created_by__email__icontains=search)
+                | Q(reviewed_by__full_name__icontains=search)
+                | Q(reviewed_by__email__icontains=search)
             )
 
         conference_id = request.query_params.get('conference_id')
@@ -244,6 +253,27 @@ class UserActivityAPI(APIView):
             events = events.filter(
                 article__session__conference_id=conference_id,
             )
+
+        days_param = request.query_params.get('days')
+
+        if days_param not in (None, ''):
+            try:
+                days = int(days_param)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {'error': 'days debe ser un número entero'},
+                    status=400,
+                )
+
+            if days < 0:
+                return JsonResponse(
+                    {'error': 'days no puede ser negativo'},
+                    status=400,
+                )
+
+            if days > 0:
+                since = timezone.now() - timedelta(days=days)
+                events = events.filter(created_at__gte=since)
 
         summary = events.aggregate(
             total=Count('id', distinct=True),
@@ -345,6 +375,15 @@ class UserActivityAPI(APIView):
                         'email': event.created_by.email,
                     }
                     if event.created_by
+                    else None
+                ),
+                'reviewed_by': (
+                    {
+                        'id': event.reviewed_by.id,
+                        'full_name': event.reviewed_by.full_name,
+                        'email': event.reviewed_by.email,
+                    }
+                    if event.reviewed_by
                     else None
                 ),
                 'article': {

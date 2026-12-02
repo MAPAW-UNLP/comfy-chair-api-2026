@@ -12,6 +12,7 @@ from user.models import User
 from .serializers import ArticleSerializer, ArticleDeletionRequestSerializer, ArticleHistorySerializer
 from .permissions import IsArticleAuthor
 from .validators import ArticleCompletenessValidator
+from rest_framework.exceptions import NotAuthenticated, PermissionDenied
 
 # Acciones de detalle que solo puede ver/tocar un autor del artículo cuando
 # este está en borrador (ver IsArticleAuthor y get_queryset).
@@ -61,7 +62,40 @@ class ArticleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'])
     def history(self, request, pk=None):
         article = self.get_object()
-        events = article.history_events.order_by('created_at', 'id')
+        user = _resolve_user(request)
+
+        if user is None:
+            raise NotAuthenticated("Usuario no autenticado.")
+
+        if user.role != 'admin':
+            session = article.session
+
+            is_session_chair = (
+                session is not None
+                and session.chairs.filter(
+                    pk=user.pk,
+                    is_active=True,
+                    deleted=False,
+                ).exists()
+            )
+            is_conference_chair = (
+                session is not None
+                and session.conference.chairs.filter(
+                    pk=user.pk,
+                    is_active=True,
+                    deleted=False,
+                ).exists()
+            )
+
+            if not is_session_chair and not is_conference_chair:
+                raise PermissionDenied(
+                    "Solo los chairs de la sesión o conferencia pueden ver este historial."
+                )
+
+        events = article.history_events.select_related(
+            'created_by',
+            'reviewed_by',
+        ).order_by('created_at', 'id')
         return Response(ArticleHistorySerializer(events, many=True).data)
 
     #------------------------------------------------------------
@@ -93,12 +127,11 @@ class ArticleViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             self.perform_create(serializer)
             created_article = serializer.instance
-
-            author = created_article.corresponding_author
+            
             ArticleHistory.objects.create(
                 article=created_article,
-                event_type='draft_created' if created_article.status == 'draft' else 'submitted',
-                created_by_id=author.id if author else getattr(request, 'user_id', None),
+                event_type=('draft_created' if created_article.status == 'draft' else 'submitted'),
+                created_by=_resolve_user(request),
             )
 
             source_files = request.FILES.getlist('sources')
@@ -145,12 +178,12 @@ class ArticleViewSet(viewsets.ModelViewSet):
             ArticleHistory.objects.create(
                 article=instance,
                 event_type='article_edited',
-                created_by=user,
+                created_by=_resolve_user(request),
                 metadata={
                     'title': instance.title,
                     'status': instance.status,
                 },
-                )   
+            )   
 
         return Response(self.get_serializer(instance).data)
 
@@ -192,7 +225,8 @@ class ArticleViewSet(viewsets.ModelViewSet):
         ArticleHistory.objects.create(
             article=article,
             event_type='submitted',
-            created_by=getattr(request, 'auth_user', None),
+            #created_by=getattr(request, 'auth_user', None),
+            created_by=_resolve_user(request),
         )
 
         return Response(self.get_serializer(article).data, status=status.HTTP_200_OK)

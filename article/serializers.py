@@ -145,12 +145,26 @@ class ArticleSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
+class HistoryActorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ['id', 'full_name', 'email']
+
+
 class ArticleHistorySerializer(serializers.ModelSerializer):
     verdict = serializers.SerializerMethodField()
+    created_by = HistoryActorSerializer(read_only=True)
+    reviewed_by = HistoryActorSerializer(read_only=True)
 
     class Meta:
         model = ArticleHistory
-        fields = ['event_type', 'created_at', 'verdict']
+        fields = [
+            'event_type',
+            'created_at',
+            'verdict',
+            'created_by',
+            'reviewed_by',
+        ]
         read_only_fields = fields
 
     def get_verdict(self, event):
