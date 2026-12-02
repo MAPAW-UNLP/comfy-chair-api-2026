@@ -6,7 +6,6 @@ from rest_framework.views import APIView
 from rest_framework import generics, status
 from .models import User
 from .serializers import UserSerializer, LoginSerializer
-from article.models import Article
 from reviewer.models import Review, Bid
 from django.db.models import OuterRef, Subquery
 from django.db import transaction
@@ -47,6 +46,9 @@ from .appeals import (
 )
 from .models import AccountAppeal
 from conference_session.models import Session
+from article.models import Article, ArticleHistory
+from django.db.models import Count, OuterRef, Q, Subquery
+from django.utils import timezone
 
 class UserRegisterAPI(generics.CreateAPIView):
     queryset = User.objects.all()
@@ -144,6 +146,317 @@ class GetUserListAPI(APIView):
         ]
         return JsonResponse(usuarios_data, safe=False, status=200)
 
+class UserActivityAPI(APIView):
+    """
+    Actividad global para administradores y chairs dentro de su ámbito.
+    La actividad individual es visible para el propio usuario, administradores
+    y chairs únicamente dentro de sus conferencias o sesiones.
+    """
+
+    CATEGORY_EVENTS = {
+        'loads': ('draft_created', 'submitted'),
+        'edits': ('article_edited', 'review_updated'),
+        'reviews': (
+            'review_draft_saved',
+            'review_received',
+            'reviewer_assigned',
+        ),
+        'verdicts': ('final_verdict',),
+    }
+
+    def get(self, request, user_id=None):
+        requester_id = getattr(request, 'user_id', None)
+
+        if not requester_id:
+            return JsonResponse(
+                {'error': 'Usuario no autenticado'},
+                status=401,
+            )
+
+        requester = User.objects.filter(pk=requester_id).first()
+
+        if requester is None:
+            return JsonResponse(
+                {'error': 'Usuario no autenticado'},
+                status=401,
+            )
+
+        is_admin = requester.role == 'admin'
+
+        # Un chair puede estar asignado a una conferencia, a sesiones o a ambas.
+        chair_scope = (
+            Q(article__session__conference__chairs__id=requester.id)
+            | Q(article__session__chairs__id=requester.id)
+        )
+
+        has_chair_scope = (
+            requester.conferences.exists()
+            or requester.session.exists()
+        )
+
+        events = ArticleHistory.objects.select_related(
+            'created_by',
+            'reviewed_by',
+            'article',
+            'article__session',
+            'article__session__conference',
+        )
+
+        target_user = None
+
+        if user_id is None:
+            # Actividad global: el admin ve todo; el chair, solo su ámbito.
+            if not is_admin:
+                if not has_chair_scope:
+                    return JsonResponse(
+                        {
+                            'error': (
+                                'No tenés permisos para consultar '
+                                'la actividad global'
+                            )
+                        },
+                        status=403,
+                    )
+
+                events = events.filter(chair_scope)
+
+        else:
+            target_user = User.objects.filter(pk=user_id).first()
+
+            if target_user is None:
+                return JsonResponse(
+                    {'error': 'Usuario no encontrado'},
+                    status=404,
+                )
+
+            # Cada usuario puede consultar su propio historial.
+            # Un admin puede consultar el historial de cualquiera.
+            # Un chair puede consultar a otra persona solo en su ámbito.
+            if not is_admin and requester.id != target_user.id:
+                if not has_chair_scope:
+                    return JsonResponse(
+                        {
+                            'error': (
+                                'No tenés permisos para consultar '
+                                'la actividad de este usuario'
+                            )
+                        },
+                        status=403,
+                    )
+
+                events = events.filter(chair_scope)
+
+            events = events.filter(
+                Q(created_by_id=target_user.id)
+                | Q(
+                    event_type='reviewer_assigned',
+                    reviewed_by_id=target_user.id,
+                )
+            )
+        events = events.distinct().order_by('-created_at', '-id')
+
+        search = request.query_params.get('search', '').strip()
+
+        if search:
+            events = events.filter(
+                Q(article__title__icontains=search)
+                | Q(created_by__full_name__icontains=search)
+                | Q(created_by__email__icontains=search)
+                | Q(reviewed_by__full_name__icontains=search)
+                | Q(reviewed_by__email__icontains=search)
+            )
+
+        conference_id = request.query_params.get('conference_id')
+
+        if conference_id and conference_id != 'all':
+            try:
+                conference_id = int(conference_id)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {'error': 'conference_id debe ser un número entero'},
+                    status=400,
+                )
+
+            # Este filtro reduce los eventos autorizados; no amplía
+            # el alcance de un chair.
+            events = events.filter(
+                article__session__conference_id=conference_id,
+            )
+
+        days_param = request.query_params.get('days')
+
+        if days_param not in (None, ''):
+            try:
+                days = int(days_param)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {'error': 'days debe ser un número entero'},
+                    status=400,
+                )
+
+            if days < 0:
+                return JsonResponse(
+                    {'error': 'days no puede ser negativo'},
+                    status=400,
+                )
+
+            if days > 0:
+                since = timezone.now() - timedelta(days=days)
+                events = events.filter(created_at__gte=since)
+
+        summary = events.aggregate(
+            total=Count('id', distinct=True),
+            loads=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['loads']
+                ),
+            ),
+            edits=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['edits']
+                ),
+            ),
+            reviews=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['reviews']
+                ),
+            ),
+            verdicts=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['verdicts']
+                ),
+            ),
+        )
+
+        category = request.query_params.get('category', 'all')
+
+        if category != 'all':
+            event_types = self.CATEGORY_EVENTS.get(category)
+
+            if event_types is None:
+                return JsonResponse(
+                    {'error': 'Categoría inválida'},
+                    status=400,
+                )
+
+            events = events.filter(event_type__in=event_types)
+
+        try:
+            page = max(int(request.query_params.get('page', 1)), 1)
+            size = min(
+                max(int(request.query_params.get('size', 25)), 1),
+                100,
+            )
+        except (TypeError, ValueError):
+            return JsonResponse(
+                {'error': 'page y size deben ser números enteros'},
+                status=400,
+            )
+
+        count = events.count()
+        start = (page - 1) * size
+        page_events = events[start:start + size]
+
+        labels = {
+            'draft_created': 'Carga',
+            'submitted': 'Carga',
+            'article_edited': 'Edición',
+            'review_updated': 'Edición',
+            'review_draft_saved': 'Revisión',
+            'review_received': 'Revisión',
+            'reviewer_assigned': 'Revisión',
+            'final_verdict': 'Veredicto',
+        }
+
+        results = []
+
+        for event in page_events:
+            article = event.article
+            session = article.session
+            conference = session.conference if session else None
+
+            results.append({
+                'id': event.id,
+                'event_type': event.event_type,
+                'category': labels.get(
+                    event.event_type,
+                    'Actividad',
+                ),
+                'created_at': event.created_at,
+                'metadata': event.metadata or {},
+                'verdict': (
+                    event.metadata.get('status')
+                    if event.event_type == 'final_verdict'
+                    else None
+                ),
+                'user': (
+                    {
+                        'id': event.created_by.id,
+                        'full_name': event.created_by.full_name,
+                        'email': event.created_by.email,
+                    }
+                    if event.created_by
+                    else None
+                ),
+                'reviewed_by': (
+                    {
+                        'id': event.reviewed_by.id,
+                        'full_name': event.reviewed_by.full_name,
+                        'email': event.reviewed_by.email,
+                    }
+                    if event.reviewed_by
+                    else None
+                ),
+                'article': {
+                    'id': article.id,
+                    'title': article.title,
+                },
+                'conference': (
+                    {
+                        'id': conference.id,
+                        'title': conference.title,
+                    }
+                    if conference
+                    else None
+                ),
+                'session': (
+                    {
+                        'id': session.id,
+                        'title': session.title,
+                    }
+                    if session
+                    else None
+                ),
+            })
+
+        response_data = {
+            'count': count,
+            'page': page,
+            'size': size,
+            'summary': summary,
+            'results': results,
+        }
+
+        if target_user is not None:
+            response_data['user'] = {
+                'id': target_user.id,
+                'full_name': target_user.full_name,
+                'email': target_user.email,
+                'affiliation': target_user.affiliation,
+                'role': target_user.role,
+                'is_active': target_user.is_active,
+            }
+
+        return JsonResponse(response_data)
+    
 class DisableCheckAPI(APIView):
     permission_classes = [IsAdminUser]
 
