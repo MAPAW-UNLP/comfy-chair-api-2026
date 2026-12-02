@@ -200,3 +200,26 @@ class ConferenceAccessTests(ReviewerTestCase):
 
     def test_access_requires_token(self):
         self.assertEqual(self.client.get('/user/access/').status_code, 401)
+
+    def test_chair_reviews_filter_by_conference_and_keep_session_access(self):
+        self.crear_review(self.reviewer, self.article, publicada=True)
+        self.crear_review(self.outsider, self.other_article, publicada=True)
+        self.other.chairs.add(self.chair)
+        client = self.cliente_de(self.chair)
+        url = '/api/chair/articles-reviewed/'
+        response = client.get(url, {'conference_id': self.conference.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['id'] for item in response.json()], [self.article.pk])
+        response = client.get(url, {'session_id': self.session.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['id'] for item in response.json()], [self.article.pk])
+
+    def test_chair_reviews_deny_foreign_conference_even_with_an_authorized_session(self):
+        client = self.cliente_de(self.chair)
+        url = '/api/chair/articles-reviewed/'
+        self.assertEqual(client.get(url, {'conference_id': self.other.pk}).status_code, 403)
+        self.assertEqual(client.get(url, {
+            'conference_id': self.other.pk, 'session_id': self.session.pk,
+        }).status_code, 403)
+        for user in (self.author, self.reviewer, self.outsider):
+            self.assertEqual(self.cliente_de(user).get(url, {'conference_id': self.conference.pk}).status_code, 403)

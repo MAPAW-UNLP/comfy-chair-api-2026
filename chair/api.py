@@ -400,9 +400,11 @@ class ReviewedArticlesAPI(APIView):
     Devuelve lista de artículos que tienen al menos una revisión publicada.
     """
     permission_classes = [IsConferenceChair]
+    chair_conference_query = True
 
     def get(self, request):
         session_id = request.query_params.get("session_id")
+        conference_id = request.query_params.get("conference_id")
 
         articles = (
             Article.objects
@@ -417,6 +419,8 @@ class ReviewedArticlesAPI(APIView):
 
         if session_id:
             articles = articles.filter(session_id=session_id)
+        if conference_id:
+            articles = articles.filter(session__conference_id=conference_id)
 
         result = [
             {

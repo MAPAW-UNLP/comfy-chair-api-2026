@@ -80,6 +80,8 @@ class IsConferenceChair(BasePermission):
             require_chair(request, session.conference_id)
         elif user.role != 'admin' and not chair_conferences(user).exists():
             raise PermissionDenied('No tenés rol de chair.')
+        if getattr(view, 'chair_conference_query', False) and 'conference_id' in request.query_params:
+            require_chair(request, resource_id(request.query_params['conference_id']))
         return True
 
 
