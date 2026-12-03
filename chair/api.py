@@ -14,6 +14,8 @@ from rest_framework.views import APIView
 from django.db.models import Count
 from django.db import transaction
 from .helper import createHistoryEvent
+from django.core.mail import send_mail
+from django.conf import settings
 
 class ChairAPI(APIView):
     def get(self, request):
@@ -91,6 +93,60 @@ class InviteReviewerAPI(APIView):
             return Response({'error': 'Sesión no encontrada'}, status=404)
         except User.DoesNotExist:
             return Response({'error': 'Usuario no encontrado'}, status=404)
+
+class InviteReviewerByEmailAPI(APIView):
+    def post(self, request, session_id):
+        email = request.data.get('email', '').strip().lower()
+        if not email:
+            return Response({'error': 'Debes ingresar un correo electrónico'}, status=400)
+
+        try:
+            session = Session.objects.get(id=session_id)
+        except Session.DoesNotExist:
+            return Response({'error': 'Sesión no encontrada'}, status=404)
+
+        existing_user = User.objects.filter(email__iexact=email).first()
+
+        if existing_user:
+            invitation, created = ReviewerInvitation.objects.get_or_create(
+                session=session,
+                user=existing_user,
+                defaults={'email': email, 'status': 'pending'}
+            )
+            if not created:
+                return Response({'error': 'Este usuario ya tiene una invitación para esta sesión'}, status=400)
+        else:
+            if ReviewerInvitation.objects.filter(session=session, email__iexact=email).exists():
+                return Response({'error': 'Ya se envió una invitación a este correo para esta sesión'}, status=400)
+
+            ReviewerInvitation.objects.create(
+                session=session,
+                user=None,
+                email=email,
+                status='pending'
+            )
+
+        register_url = "http://localhost:5173/register"
+        subject = f"Invitación como Revisor - {session.title}"
+        message = (
+            f"Hola,\n\n"
+            f"Has sido invitado a formar parte del comité de revisores para la sesión '{session.title}'.\n"
+            f"Si aún no tienes cuenta en ComfyChair, regístrate aquí: {register_url}\n\n"
+            f"Saludos,\nEquipo ComfyChair"
+        )
+
+        send_mail(
+            subject,
+            message,
+            getattr(settings, 'DEFAULT_FROM_EMAIL', 'noreply@comfychair.com'),
+            [email],
+            fail_silently=False,
+        )
+
+        return Response({
+            'message': f'Invitación enviada por correo a {email}',
+            'user_id': existing_user.id if existing_user else None
+        }, status=201)
 
 class AvailableReviewersAPI(APIView):
     """
