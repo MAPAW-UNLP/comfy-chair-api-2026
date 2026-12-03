@@ -20,6 +20,7 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 from django.http import JsonResponse
+from test_views import test_page
 
 def health_check(request):
     return JsonResponse({'status': 'ok'})
@@ -27,6 +28,7 @@ def health_check(request):
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('health/', health_check, name='health-check'),
+    path('test/', test_page, name='test-page'),
     path('user/', include('user.urls')),
     path('api/', include('article.urls')),
     path('api/', include('conference.urls')),

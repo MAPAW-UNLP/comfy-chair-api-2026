@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test de Conexión - ComfyChair</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 600px;
+            margin: 50px auto;
+            padding: 20px;
+            text-align: center;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 15px;
+            border-radius: 8px;
+            font-weight: bold;
+        }
+        .success { background: #d4edda; color: #155724; }
+        .error { background: #f8d7da; color: #721c24; }
+        .loading { background: #fff3cd; color: #856404; }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            margin: 10px;
+        }
+    </style>
+</head>
+<body>
+    <h1>📱 Test de Conexión</h1>
+    <p>Esta página verifica la conexión con el servidor ComfyChair</p>
+    
+    <div id="frontend-status" class="loading">Probando frontend...</div>
+    <div id="backend-status" class="loading">Probando backend...</div>
+    <div id="api-status" class="loading">Probando API...</div>
+    
+    <button onclick="testConnection()">🔄 Reintentar</button>
+    <button onclick="openApp()">📱 Abrir App</button>
+    
+    <div id="info" style="margin-top: 30px; font-size: 12px; color: #666;"></div>
+
+    <script>
+        const HOST = window.location.hostname;
+        const FRONTEND_URL = `http://${HOST}:5173`;
+        const BACKEND_URL = `http://${HOST}:8000`;
+        const API_URL = `${BACKEND_URL}/health/`;
+
+        function updateStatus(elementId, status, message) {
+            const element = document.getElementById(elementId);
+            element.className = `status ${status}`;
+            element.textContent = message;
+        }
+
+        async function testConnection() {
+            // Test Frontend
+            updateStatus('frontend-status', 'loading', 'Probando frontend...');
+            try {
+                const response = await fetch('/');
+                if (response.ok) {
+                    updateStatus('frontend-status', 'success', '✅ Frontend OK');
+                } else {
+                    updateStatus('frontend-status', 'error', '❌ Frontend error');
+                }
+            } catch (e) {
+                updateStatus('frontend-status', 'error', '❌ Frontend: ' + e.message);
+            }
+
+            // Test Backend Health
+            updateStatus('backend-status', 'loading', 'Probando backend...');
+            try {
+                const response = await fetch(API_URL);
+                if (response.ok) {
+                    const data = await response.json();
+                    updateStatus('backend-status', 'success', '✅ Backend OK');
+                } else {
+                    updateStatus('backend-status', 'error', '❌ Backend error: ' + response.status);
+                }
+            } catch (e) {
+                updateStatus('backend-status', 'error', '❌ Backend: ' + e.message);
+            }
+
+            // Test API Login Endpoint
+            updateStatus('api-status', 'loading', 'Probando API...');
+            try {
+                const response = await fetch(`${BACKEND_URL}/user/login/`, {
+                    method: 'OPTIONS'
+                });
+                if (response.ok || response.status === 200) {
+                    updateStatus('api-status', 'success', '✅ API OK');
+                } else {
+                    updateStatus('api-status', 'error', '❌ API error: ' + response.status);
+                }
+            } catch (e) {
+                updateStatus('api-status', 'error', '❌ API: ' + e.message);
+            }
+
+            // Update info
+            document.getElementById('info').innerHTML = `
+                <p><strong>IP del servidor:</strong> ${HOST}</p>
+                <p><strong>Frontend:</strong> ${FRONTEND_URL}</p>
+                <p><strong>Backend:</strong> ${BACKEND_URL}</p>
+            `;
+        }
+
+        function openApp() {
+            window.location.href = FRONTEND_URL;
+        }
+
+        // Ejecutar test al cargar
+        testConnection();
+    </script>
+</body>
+</html>
