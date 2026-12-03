@@ -11,6 +11,8 @@ from conference.models import Conference
 
 from article.models import Article
 from article.serializers import ArticleSerializer
+from user.access import IsConferenceChair
+from article.views import _visible_articles
 
 
 class SessionViewSet(viewsets.ModelViewSet):
@@ -23,6 +25,12 @@ class SessionViewSet(viewsets.ModelViewSet):
         if not user_id:
             return None
         return User.objects.filter(pk=user_id).first()
+    
+    def get_permissions(self):
+        if self.action == 'articles':
+            self.chair_session_pk = True
+            return [IsConferenceChair()]
+        return super().get_permissions()
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -76,7 +84,7 @@ class SessionViewSet(viewsets.ModelViewSet):
     def articles(self, request, pk=None):
         session = self.get_object()
 
-        articles = Article.objects.filter(session=session)
+        articles = _visible_articles(Article.objects.filter(session=session), request)
 
         serializer = ArticleSerializer(articles, many=True)
 
