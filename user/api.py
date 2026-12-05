@@ -41,7 +41,6 @@ from .appeals import (
     get_user_from_appeal_token,
     make_appeal_token,
     resolve_appeal,
-    resolve_user_appeals,
     send_appeal_response,
 )
 from .models import AccountAppeal
@@ -503,7 +502,7 @@ class UpdateUserStatusAPI(APIView):
                 user.is_active = True
                 user.save(update_fields=['is_active'])
                 close_disable_records(user, admin)
-                resolve_user_appeals(user, admin)
+                # El reclamo pendiente no se resuelve: el admin todavía tiene que responderle por email.
             else:
                 try:
                     summary = disable_user(user, reason, admin)

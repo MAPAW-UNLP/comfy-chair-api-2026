@@ -115,12 +115,6 @@ def resolve_appeal(appeal, admin):
     return appeal
 
 
-def resolve_user_appeals(user, admin):
-    # Al rehabilitar la cuenta, el reclamo pendiente deja de tener sentido.
-    for appeal in AccountAppeal.objects.filter(user=user, resolved_at__isnull=True):
-        resolve_appeal(appeal, admin)
-
-
 def send_appeal_response(appeal, response, admin):
     if appeal.response_sent_at is not None:
         raise AppealError('Este reclamo ya fue respondido.', 'appeal_already_answered', 409)

@@ -1033,8 +1033,10 @@ class AccountAppealTests(UserTestCase):
         self.authenticate(self.admin)
         self.assertEqual(self.client.post(reverse('account-appeal-resolve', args=[999])).status_code, 404)
 
-    def test_re_enabling_user_resolves_pending_appeal(self):
+    def test_re_enabling_user_keeps_appeal_pending_until_answered(self):
+        from django.core import mail
         self.send_appeal()
+        appeal = AccountAppeal.objects.get()
         self.authenticate(self.admin)
 
         response = self.client.patch(
@@ -1042,7 +1044,19 @@ class AccountAppealTests(UserTestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-        self.assertIsNotNone(AccountAppeal.objects.get().resolved_at)
+        appeal.refresh_from_db()
+        self.assertIsNone(appeal.resolved_at)
+        self.assertTrue(Notification.objects.filter(appeal=appeal, read=False).exists())
+
+        # Con la cuenta ya habilitada, el admin igual le responde por email y ahí se resuelve
+        response = self.client.post(
+            reverse('account-appeal-respond', args=[appeal.id]),
+            {'response': 'Ya habilitamos tu cuenta.'}, format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(len(mail.outbox), 1)
+        appeal.refresh_from_db()
+        self.assertIsNotNone(appeal.resolved_at)
 
     # Opción 1: respuesta por correo (en tests Django usa el backend locmem)
     def test_admin_response_is_emailed_and_resolves_appeal(self):
