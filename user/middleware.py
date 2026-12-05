@@ -21,6 +21,11 @@ class JWTAuthenticationMiddleware(MiddlewareMixin):
             '/user/register',
             '/user/register-admin/',
             '/user/register-admin',
+            '/health/',
+            '/health',
+            '/test/',
+            '/test',
+            '/v1/models',
         ]
         if request.path in public_paths:
             return None
