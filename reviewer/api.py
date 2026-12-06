@@ -163,7 +163,6 @@ class ReviewView(APIView):
             reason = review_forbidden_reason(serializer.validated_data['reviewer'], serializer.validated_data['article'])
             if reason:
                 return Response({"error": reason}, status=status.HTTP_403_FORBIDDEN)
-            serializer.save()
 
             review = serializer.save()
 
