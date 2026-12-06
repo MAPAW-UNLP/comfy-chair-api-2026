@@ -279,14 +279,20 @@ class ArticleViewSet(viewsets.ModelViewSet):
     # endpoint hecho por grupo 3 para obtener articulos en base al id de una sesion dada
     @action(detail=False, methods=['get'], url_path='getArticlesBySessionId/(?P<session_id>[^/.]+)')
     def getArticlesBySessionId(self, request, session_id=None):
-        articles = _visible_articles(Article.objects.filter(session_id=session_id), request)
+        articles = _visible_articles(
+            Article.objects.with_review_counts().filter(session_id=session_id),
+            request
+        )
         serializer = ArticleSerializer(articles, many=True)
         return Response(serializer.data)
 
     # endpoint hecho por el grupo 3 para obtener articulos en base al id de una conferencia
     @action(detail=False, methods=['get'], url_path='getArticlesByConferenceId/(?P<conference_id>[^/.]+)')
     def getArticlesByConferenceId(self, request, conference_id=None):
-        articles = _visible_articles(Article.objects.filter(session__conference=conference_id), request)
+        articles = _visible_articles(
+            Article.objects.with_review_counts().filter(session__conference=conference_id),
+            request
+        )
         serializer = ArticleSerializer(articles, many=True)
         return Response(serializer.data)
 

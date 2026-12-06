@@ -7,7 +7,7 @@ from rest_framework import generics, status
 from .models import User
 from .serializers import UserSerializer, LoginSerializer
 from reviewer.models import Review, Bid
-from django.db.models import OuterRef, Subquery
+from django.db.models import OuterRef, Subquery, Exists
 from django.db import transaction
 from chair.models import ReviewAssignment
 from django.views.decorators.csrf import csrf_exempt
@@ -48,6 +48,7 @@ from conference_session.models import Session
 from article.models import Article, ArticleHistory
 from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
+from chair.models import ReviewerInvitation
 
 class UserRegisterAPI(generics.CreateAPIView):
     queryset = User.objects.all()
@@ -851,9 +852,18 @@ class UpdateUserPasswordAPI(APIView):
         return JsonResponse({'message': 'Contraseña actualizada correctamente.'}, status=200)
 
 class GetSessionReviewersAPI(APIView):
+    def get(self, request, session_id):
+        invitation_subquery = ReviewerInvitation.objects.filter(
+            user=OuterRef('pk'),
+            session_id=session_id
+        ).values('status')[:1]
 
-    def get(self, request, session_id, *args, **kwargs):
-        reviewers = User.objects.filter(role="user", deleted=False, is_active=True)
-        ## reviewers = reviewers.exclude(session__id=session_id) # excluye al chair de la sesion
-        serializer = UserSerializer(reviewers, many=True)
-        return Response(serializer.data, status=200)
+        reviewers = User.objects.filter(
+            role="user",
+            deleted=False,
+            is_active=True,
+        ).annotate(
+            invitation_status=Subquery(invitation_subquery)
+        ).values('id', 'full_name', 'email', 'invitation_status')
+
+        return Response(list(reviewers))
