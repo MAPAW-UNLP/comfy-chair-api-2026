@@ -105,17 +105,21 @@ class ConferenceSerializer(serializers.ModelSerializer):
                 )
 
         review_end = data.get("review_end", getattr(self.instance, "review_end", None))
-        camera_ready_deadline = data.get(
-            "camera_ready_deadline",
-            getattr(self.instance, "camera_ready_deadline", None),
+        camera_ready_start = data.get(
+            "camera_ready_start",
+            getattr(self.instance, "camera_ready_start", None),
+        )
+        camera_ready_end = data.get(
+            "camera_ready_end",
+            getattr(self.instance, "camera_ready_end", None),
         )
         end_date = data.get("end_date", getattr(self.instance, "end_date", None))
 
-        if (review_end and camera_ready_deadline and review_end > camera_ready_deadline):
-            raise serializers.ValidationError({"camera_ready_deadline": "El deadline de camera ready tiene que ser posterior o igual a la fecha de fin de revisión"})
-        
-        if (camera_ready_deadline and camera_ready_deadline > end_date):
-            raise serializers.ValidationError({"camera_ready_deadline":"El deadline de camera ready tiene que ser anterior a la fecha de fin"})
+        if (review_end and camera_ready_start and review_end > camera_ready_start):
+            raise serializers.ValidationError({"camera_ready_start": "El inicio de camera ready tiene que ser posterior o igual a la fecha de fin de revisión"})
+
+        if (camera_ready_end and end_date and camera_ready_end > end_date):
+            raise serializers.ValidationError({"camera_ready_end": "El fin de camera ready tiene que ser anterior a la fecha de fin"})
 
 
         return data

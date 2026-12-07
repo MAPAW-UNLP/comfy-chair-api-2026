@@ -51,7 +51,8 @@ class ArticleSerializer(serializers.ModelSerializer):
         required=False,
     )
     camera_ready = serializers.SerializerMethodField()
-    camera_ready_deadline = serializers.SerializerMethodField()
+    camera_ready_start = serializers.SerializerMethodField()
+    camera_ready_end = serializers.SerializerMethodField()
 
     def get_camera_ready(self, obj):
         file = obj.files.filter(is_camera_ready=True).order_by("-uploaded_at", "-id").first()
@@ -64,10 +65,15 @@ class ArticleSerializer(serializers.ModelSerializer):
             "uploaded_at": file.uploaded_at,
         }
 
-    def get_camera_ready_deadline(self, obj):
+    def get_camera_ready_start(self, obj):
         if not obj.session:
             return None
-        return obj.session.conference.camera_ready_deadline
+        return obj.session.conference.camera_ready_start
+
+    def get_camera_ready_end(self, obj):
+        if not obj.session:
+            return None
+        return obj.session.conference.camera_ready_end
 
     sources = SourceSerializer(source="source_set", many=True, read_only=True)
 
@@ -86,12 +92,13 @@ class ArticleSerializer(serializers.ModelSerializer):
             "corresponding_author_id",
             "session",
             "session_id",
-            "sources", , # <- Añadido aquí
+            "sources",
             'assigned_reviewers',
             'completed_reviews',
             'average_score',
             "camera_ready",
-            "camera_ready_deadline",
+            "camera_ready_start",
+            "camera_ready_end",
         ]
 
     def validate(self, attrs):

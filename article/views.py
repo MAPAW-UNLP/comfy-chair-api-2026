@@ -414,10 +414,11 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 {"detail": "El artículo tiene que estar aceptado"}, status=409
             )
         conference = article.session.conference
-        deadline = conference.camera_ready_deadline
-        if not deadline or date.today() > deadline:
+        start = conference.camera_ready_start
+        end = conference.camera_ready_end
+        if not start or not end or not (start <= date.today() <= end):
             return Response(
-                {"detail": "El deadline es inválido"},
+                {"detail": "Fuera del período de camera ready"},
                 status=400,
             )
         file = request.FILES.get("file")

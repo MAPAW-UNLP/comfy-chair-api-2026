@@ -524,36 +524,36 @@ class ConferencePeriodsTests(TestCase):
             "bidding_end no puede ser anterior a bidding_start.",
         )
 
-    def test_deadline_date(self):
+    def test_camera_ready_dates(self):
         response = self.client.patch(
             reverse("conference-update-periods", kwargs={"pk": self.conference.pk}),
             {
                 "user_id": self.chair_user.id,
                 "review_end": date.today() + timedelta(weeks=2),
-                "camera_ready_deadline": date.today() + timedelta(weeks=1),
+                "camera_ready_start": date.today() + timedelta(weeks=1),
             },
             format="json",
         )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(
-            response.data["camera_ready_deadline"][0],
-            "El deadline de camera ready tiene que ser posterior o igual a la fecha de fin de revisión",
+            response.data["camera_ready_start"][0],
+            "El inicio de camera ready tiene que ser posterior o igual a la fecha de fin de revisión",
         )
 
         response = self.client.patch(
             reverse("conference-update-periods", kwargs={"pk": self.conference.pk}),
             {
                 "user_id": self.chair_user.id,
-                "camera_ready_deadline": self.conference.end_date + timedelta(days=1),
+                "camera_ready_end": self.conference.end_date + timedelta(days=1),
             },
             format="json",
         )
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(
-            response.data["camera_ready_deadline"][0],
-            "El deadline de camera ready tiene que ser anterior a la fecha de fin",
+            response.data["camera_ready_end"][0],
+            "El fin de camera ready tiene que ser anterior a la fecha de fin",
         )
 
         response = self.client.patch(
@@ -561,7 +561,7 @@ class ConferencePeriodsTests(TestCase):
             {
                 "user_id": self.chair_user.id,
                 "review_end": date.today() + timedelta(weeks=2),
-                "camera_ready_deadline": date.today() + timedelta(weeks=3),
+                "camera_ready_start": date.today() + timedelta(weeks=3),
             },
             format="json",
         )
@@ -573,7 +573,7 @@ class ConferencePeriodsTests(TestCase):
             {
                 "user_id": self.chair_user.id,
                 "review_end": date.today() + timedelta(weeks=2),
-                "camera_ready_deadline": date.today() + timedelta(weeks=2),
+                "camera_ready_start": date.today() + timedelta(weeks=2),
             },
             format="json",
         )
@@ -585,7 +585,7 @@ class ConferencePeriodsTests(TestCase):
             {
                 "user_id": self.chair_user.id,
                 "review_end": date.today() + timedelta(weeks=2),
-                "camera_ready_deadline": self.conference.end_date,
+                "camera_ready_end": self.conference.end_date,
             },
             format="json",
         )
