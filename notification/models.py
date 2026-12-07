@@ -25,6 +25,14 @@ class Notification(models.Model):
         blank=True,
         related_name='+',
     )
+    # Grupo 3 (2026): reclamo de un usuario deshabilitado
+    appeal = models.ForeignKey(
+        'user.AccountAppeal',
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name='notifications',
+    )
     title = models.CharField(max_length=100)
     message = models.TextField()
     type = models.CharField(max_length=10, choices=TYPE_CHOICES, default="info")

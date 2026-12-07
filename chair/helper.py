@@ -1,6 +1,7 @@
 from article.models import ArticleHistory
 
-def createHistoryEvent(accepted_articles, rejected_articles):
+def createHistoryEvent(accepted_articles, rejected_articles, actor_id=None):
+#def createHistoryEvent(accepted_articles, rejected_articles):
     new_statuses = {}
     for a in accepted_articles:
         new_statuses[a.id] = (a, "accepted")
@@ -26,5 +27,6 @@ def createHistoryEvent(accepted_articles, rejected_articles):
             ArticleHistory.objects.create(
                 event_type='final_verdict',
                 article=article_obj,
+                created_by_id=actor_id,
                 metadata={'status': new_status},
             )

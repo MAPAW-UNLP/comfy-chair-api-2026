@@ -26,7 +26,11 @@ class CreateReviewAssignmentAPI(APIView):
     def post(self, request):
         reviewer_id = request.data.get("reviewer")
         article_id = request.data.get("article")
-        actor_id = request.data.get("assigned_by")  # TODO: Deuda técnica - migrar a request.user.id con JWT
+        actor = getattr(request, 'auth_user', None)
+
+        if actor is None:
+            actor_id = getattr(request, 'user_id', None)
+            actor = User.objects.filter(pk=actor_id).first() if actor_id else None
         
         if not reviewer_id or not article_id:
             # Mensaje en español, pero estructura en inglés
@@ -40,10 +44,10 @@ class CreateReviewAssignmentAPI(APIView):
                 defaults={"deleted": False},
             )
             ArticleHistory.objects.create(
-                article_id= article_id,
-                reviewed_by_id= reviewer_id,
+                article_id=article_id,
+                reviewed_by_id=reviewer_id,
                 event_type='reviewer_assigned',
-                created_by_id=actor_id
+                created_by=actor,
             )
 
         serializer = ReviewAssignmentSerializer(assignment)
@@ -267,7 +271,14 @@ class CutoffSelectionAPI(APIView):
         Article.objects.filter(id__in=[a.id for a in rejected_articles]).update(status="rejected")
 
         #Crea evento en el historial.
-        createHistoryEvent(accepted_articles, rejected_articles)
+        #createHistoryEvent(accepted_articles, rejected_articles,)
+        actor = getattr(request, 'auth_user', None)
+        actor_id = actor.pk if actor is not None else getattr(request, 'user_id', None)
+        createHistoryEvent(
+            accepted_articles,
+            rejected_articles,
+            actor_id=actor_id,
+)
                 
         response_data = {
             "session": session.title,
@@ -347,7 +358,13 @@ class ScoreThresholdSelectionAPI(APIView):
         Article.objects.filter(id__in=[a.id for a in rejected_articles]).update(status="rejected")
 
         #Crea evento en el historial
-        createHistoryEvent(accepted_articles, rejected_articles)
+        actor = getattr(request, 'auth_user', None)
+        actor_id = actor.pk if actor is not None else getattr(request, 'user_id', None)
+        createHistoryEvent(
+            accepted_articles,
+            rejected_articles,
+            actor_id=actor_id,
+        )
                 
         # Preparar respuesta
         response_data = {

@@ -21,6 +21,9 @@ class JWTAuthenticationMiddleware(MiddlewareMixin):
             '/user/register',
             '/user/register-admin/',
             '/user/register-admin',
+            # Grupo 3 (2026): reclamo de cuenta deshabilitada (se valida con appeal_token)
+            '/user/appeal/',
+            '/user/appeal',
             '/health/',
             '/health',
             '/test/',

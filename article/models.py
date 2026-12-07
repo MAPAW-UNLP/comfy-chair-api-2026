@@ -91,8 +91,11 @@ class ArticleHistory(models.Model):
     EVENT_TYPE_CHOICES = [
         ('draft_created', 'Borrador creado'),
         ('submitted', 'Artículo enviado'),
+        ('article_edited', 'Artículo editado'),
         ('reviewer_assigned', 'Revisor asignado'),
+        ('review_draft_saved', 'Revisión guardada'),
         ('review_received', 'Dictamen recibido'),
+        ('review_updated', 'Revisión editada'),
         ('final_verdict', 'Veredicto final generado'),
     ]
 
