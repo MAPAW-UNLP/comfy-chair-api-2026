@@ -19,7 +19,9 @@ class ArticleFileSerializer(serializers.ModelSerializer):
 
 
 class ArticleSerializer(serializers.ModelSerializer):
-
+    assigned_reviewers = serializers.IntegerField(read_only=True, default=0)
+    completed_reviews = serializers.IntegerField(read_only=True, default=0)   
+    average_score = serializers.FloatField(read_only=True, allow_null=True)
     # Lectura
     session = SessionSerializer(read_only=True)
     authors = UserSerializer(many=True, read_only=True)
@@ -84,7 +86,10 @@ class ArticleSerializer(serializers.ModelSerializer):
             "corresponding_author_id",
             "session",
             "session_id",
-            "sources",  # <- Añadido aquí
+            "sources", , # <- Añadido aquí
+            'assigned_reviewers',
+            'completed_reviews',
+            'average_score',
             "camera_ready",
             "camera_ready_deadline",
         ]
@@ -188,12 +193,26 @@ class ArticleSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
+class HistoryActorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ['id', 'full_name', 'email']
+
+
 class ArticleHistorySerializer(serializers.ModelSerializer):
     verdict = serializers.SerializerMethodField()
+    created_by = HistoryActorSerializer(read_only=True)
+    reviewed_by = HistoryActorSerializer(read_only=True)
 
     class Meta:
         model = ArticleHistory
-        fields = ["event_type", "created_at", "verdict"]
+        fields = [
+            'event_type',
+            'created_at',
+            'verdict',
+            'created_by',
+            'reviewed_by',
+        ]
         read_only_fields = fields
 
     def get_verdict(self, event):

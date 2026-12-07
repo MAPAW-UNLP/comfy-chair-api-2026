@@ -1,0 +1,10 @@
+{% autoescape off %}Hola {{ name }},
+
+{{ response }}
+
+---
+Tu consulta ({{ reason }}):
+{{ quoted_message }}
+
+{{ app_name }}
+{% endautoescape %}

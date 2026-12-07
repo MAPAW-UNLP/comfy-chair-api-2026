@@ -8,22 +8,23 @@ class ConferenceSerializerGrupo1(serializers.ModelSerializer):
     class Meta:
         model = Conference
         fields = [
-            "submission_start",
-            "submission_end",
-            "review_start",
-            "review_end",
-            "bidding_start",
-            "bidding_end",
-            "id",
-            "title",
-            "description",
-            "start_date",
-            "end_date",
-            "blind_kind",
-            "allowed_extensions",
-            "sources_multiple",
-        ]
-
+    'submission_start',
+    'submission_end',
+    'review_start',
+    'review_end',
+    'bidding_start',
+    'bidding_end',
+    'camera_ready_start',
+    'camera_ready_end',
+    'id',
+    'title',
+    'description',
+    'start_date',
+    'end_date',
+    'blind_kind',
+    'allowed_extensions',
+    'sources_multiple',
+]
 
 class ConferenceSerializer(serializers.ModelSerializer):
     class Meta:
@@ -91,9 +92,10 @@ class ConferenceSerializer(serializers.ModelSerializer):
             )
 
         for start_field, end_field in (
-            ("submission_start", "submission_end"),
-            ("review_start", "review_end"),
-            ("bidding_start", "bidding_end"),
+            ('submission_start', 'submission_end'),
+            ('review_start', 'review_end'),
+            ('bidding_start', 'bidding_end'),
+            ('camera_ready_start', 'camera_ready_end'),
         ):
             start = data.get(start_field, getattr(self.instance, start_field, None))
             end = data.get(end_field, getattr(self.instance, end_field, None))

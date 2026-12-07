@@ -10,7 +10,11 @@ class UserNotificationsAPI(APIView):
         if not user_id:
             return Response({'error': 'Usuario no autenticado'}, status=status.HTTP_401_UNAUTHORIZED)
 
-        notifications = Notification.objects.filter(user_id=user_id).order_by('-created_at')
+        notifications = (
+            Notification.objects.filter(user_id=user_id)
+            .select_related('appeal__user')
+            .order_by('-created_at')
+        )
         serializer = NotificationSerializer(notifications, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
