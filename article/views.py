@@ -404,7 +404,8 @@ class ArticleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="camera_ready")
     def upload_camera_ready_file(self, request, pk=None):
         article: Article = self.get_object()
-        is_author: bool = is_article_author(request.auth_user, article)
+        user = _resolve_user(request)
+        is_author: bool = is_article_author(user, article)
         if not is_author:
             return Response(
                 {"detail": "El usuario no es autor del artículo"}, status=403
@@ -445,13 +446,13 @@ class ArticleViewSet(viewsets.ModelViewSet):
                 file=file,
                 filename=file.name,
                 is_camera_ready=True,
-                uploaded_by=request.auth_user,
+                uploaded_by=user,
             )
             ArticleHistory.objects.create(
                 event_type="camera_ready_uploaded",
                 metadata={"filename": file.name},
                 article=article,
-                created_by=request.auth_user,
+                created_by=user,
             )
         serializer = ArticleFileSerializer(article_file, context={"request": request})
         return Response(serializer.data, status=status.HTTP_201_CREATED)
