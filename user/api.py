@@ -154,7 +154,7 @@ class UserActivityAPI(APIView):
     """
 
     CATEGORY_EVENTS = {
-        'loads': ('draft_created', 'submitted'),
+        'loads': ('draft_created', 'submitted', 'camera_ready_uploaded'),
         'edits': ('article_edited', 'review_updated'),
         'reviews': (
             'review_draft_saved',
@@ -374,6 +374,7 @@ class UserActivityAPI(APIView):
             'review_received': 'Revisión',
             'reviewer_assigned': 'Revisión',
             'final_verdict': 'Veredicto',
+            'camera_ready_uploaded': 'Carga',
         }
 
         results = []
