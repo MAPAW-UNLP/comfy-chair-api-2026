@@ -1,0 +1,7 @@
+{% extends "emails/base.html" %}
+{% block content %}
+<p style="margin:0 0 16px;">Hola {{ name }},</p>
+<p style="margin:0 0 24px;white-space:pre-line;">{{ response }}</p>
+<p style="margin:0 0 6px;font-size:13px;color:#71717a;">Tu consulta ({{ reason }}):</p>
+<blockquote style="margin:0;padding:8px 12px;border-left:3px solid #d4d4d8;background:#fafafa;color:#52525b;font-size:14px;white-space:pre-line;">{{ message }}</blockquote>
+{% endblock %}

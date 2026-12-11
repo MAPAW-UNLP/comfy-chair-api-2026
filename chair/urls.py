@@ -8,6 +8,8 @@ from .api import (
     ReviewedArticlesWithStatusAPI,
     ArticleReviewsAPI,
     ReviewedArticlesAPI,
+    InviteReviewerAPI,
+    InviteReviewerByEmailAPI,
 )
 
 urlpatterns = [
@@ -19,4 +21,6 @@ urlpatterns = [
     path('chair/articles/<int:article_id>/reviews/',ArticleReviewsAPI.as_view(),name='article-reviews'),
     path('selection/session/<int:session_id>/articles/', ReviewedArticlesWithStatusAPI.as_view(), name='reviewed-articles-list'),
     path('chair/articles-reviewed/',ReviewedArticlesAPI.as_view(),name='article-with-reviews'),
+    path('sessions/<int:session_id>/invite/<int:user_id>/', InviteReviewerAPI.as_view(), name='invite_reviewer'),
+    path('sessions/<int:session_id>/invite-email/', InviteReviewerByEmailAPI.as_view(), name='invite-reviewer-by-email'),
 ]

@@ -163,7 +163,52 @@ def get_disable_check(user):
     }
 
 
-def disable_user(user):
+# Grupo 3 (2026): motivo de la deshabilitación
+DISABLE_REASON_MIN_LENGTH = 5
+DISABLE_REASON_MAX_LENGTH = 500
+
+
+def clean_disable_reason(reason):
+    # Devuelve el motivo limpio o None si no es válido.
+    reason = reason.strip() if isinstance(reason, str) else ''
+    if not DISABLE_REASON_MIN_LENGTH <= len(reason) <= DISABLE_REASON_MAX_LENGTH:
+        return None
+    return reason
+
+
+def current_disable_record(user):
+    # Deshabilitación vigente del usuario, o None (activo o deshabilitado antes de que existiera el motivo).
+    if user.is_active:
+        return None
+    return user.disable_records.select_related('disabled_by').filter(enabled_at__isnull=True).first()
+
+
+def disable_reason_data(record):
+    return {
+        'disabled_reason': record.reason if record else None,
+        'disabled_at': record.disabled_at.isoformat() if record else None,
+        'disabled_by': record.disabled_by.full_name if record and record.disabled_by else None,
+    }
+
+
+def current_disable_records_by_user(users):
+    # Un solo query para el listado: {user_id: registro vigente}.
+    from .models import UserDisableRecord
+
+    records = {}
+    queryset = UserDisableRecord.objects.select_related('disabled_by').filter(
+        user__in=[user for user in users if not user.is_active], enabled_at__isnull=True
+    )
+    for record in queryset:  # ordenados del más nuevo al más viejo
+        records.setdefault(record.user_id, record)
+    return records
+
+
+def close_disable_records(user, admin):
+    user.disable_records.filter(enabled_at__isnull=True).update(enabled_at=timezone.now(), enabled_by=admin)
+
+
+def disable_user(user, reason=None, admin=None):
     # Se llama dentro de una transacción: si hay conflictos no se modifica nada.
     impact = get_chair_impact(user)
     if impact['conflicts']:
@@ -179,4 +224,7 @@ def disable_user(user):
 
     user.is_active = False
     user.save(update_fields=['is_active'])
+    if reason:
+        close_disable_records(user, admin)  # por si quedó alguno abierto
+        user.disable_records.create(reason=reason, disabled_by=admin)
     return summary

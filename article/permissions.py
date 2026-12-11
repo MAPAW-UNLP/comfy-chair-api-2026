@@ -1,4 +1,5 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
+from rest_framework.exceptions import PermissionDenied
 from user.access import authenticated_user, chair_conferences, reviewer_conferences
 from reviewer.conflicts import is_article_author
 
@@ -16,6 +17,17 @@ class IsArticleAuthor(BasePermission):
         user = authenticated_user(request)
         if user.role == 'admin':
             return True
+        if request.method in SAFE_METHODS and view.action == 'history':
+            if is_article_author(user, obj):
+                return True
+            if (
+                obj.session_id
+                and chair_conferences(user).filter(pk=obj.session.conference_id).exists()
+            ):
+                return True
+            raise PermissionDenied(
+                'Solo los autores del artículo o chairs de la sesión o conferencia pueden ver este historial.'
+            )
         if request.method in SAFE_METHODS and view.action != 'history':
             return can_read_article(user, obj)
         return is_article_author(user, obj)

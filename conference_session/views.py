@@ -84,7 +84,9 @@ class SessionViewSet(viewsets.ModelViewSet):
     def articles(self, request, pk=None):
         session = self.get_object()
 
-        articles = _visible_articles(Article.objects.filter(session=session), request)
+        articles = _visible_articles(
+            Article.objects.with_review_counts().filter(session=session), request
+        )
 
         serializer = ArticleSerializer(articles, many=True)
 

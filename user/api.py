@@ -6,9 +6,8 @@ from rest_framework.views import APIView
 from rest_framework import generics, status
 from .models import User
 from .serializers import UserSerializer, LoginSerializer
-from article.models import Article
 from reviewer.models import Review, Bid
-from django.db.models import OuterRef, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from django.db import transaction
 from chair.models import ReviewAssignment
 from django.views.decorators.csrf import csrf_exempt
@@ -21,10 +20,35 @@ from .serializers import UserSerializer
 from rest_framework.permissions import AllowAny
 from .permissions import IsAdminUser
 from .middleware import ACCOUNT_DISABLED_ERROR
-from .disable import ChairConflictError, disable_user, get_disable_check
+from .disable import (
+    DISABLE_REASON_MAX_LENGTH,
+    DISABLE_REASON_MIN_LENGTH,
+    ChairConflictError,
+    clean_disable_reason,
+    close_disable_records,
+    current_disable_record,
+    current_disable_records_by_user,
+    disable_reason_data,
+    disable_user,
+    get_disable_check,
+)
 from .chair_requests import ChairRequestError, pending_request_data, request_conference_chair
+from .appeals import (
+    AppealError,
+    clean_message,
+    clean_reason,
+    create_appeal,
+    get_user_from_appeal_token,
+    make_appeal_token,
+    resolve_appeal,
+    send_appeal_response,
+)
+from .models import AccountAppeal
 from conference_session.models import Session
 from .access import IsConferenceChair, author_articles
+from article.models import Article, ArticleHistory
+from django.utils import timezone
+from chair.models import ReviewerInvitation
 
 class UserRegisterAPI(generics.CreateAPIView):
     queryset = User.objects.all()
@@ -73,7 +97,11 @@ class LoginAPI(APIView):
         password = request.data.get("password")
         disabled_user = User.objects.filter(email=email, is_active=False).first() if email and password else None
         if disabled_user and disabled_user.check_password(password):
-            return JsonResponse(ACCOUNT_DISABLED_ERROR, status=403)
+            # Grupo 3 (2026): appeal_token habilita a enviar un reclamo al admin.
+            # El motivo de la deshabilitación no se devuelve: el usuario lo pide por el soporte.
+            return JsonResponse(
+                {**ACCOUNT_DISABLED_ERROR, 'appeal_token': make_appeal_token(disabled_user)}, status=403
+            )
 
         return JsonResponse(
             {"error": "Email o contraseña incorrecto."},
@@ -103,7 +131,8 @@ class GetUserListAPI(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        usuarios = User.objects.all().order_by('full_name', 'id')
+        usuarios = list(User.objects.all().order_by('full_name', 'id'))
+        disable_records = current_disable_records_by_user(usuarios)  # Grupo 3 (2026): motivo de deshabilitación
         usuarios_data = [
             {
                 'id': usuario.id,
@@ -112,9 +141,322 @@ class GetUserListAPI(APIView):
                 'affiliation': usuario.affiliation,
                 'role': usuario.role,
                 'is_active': usuario.is_active,
+                **disable_reason_data(disable_records.get(usuario.id)),
             } for usuario in usuarios
         ]
         return JsonResponse(usuarios_data, safe=False, status=200)
+
+class UserActivityAPI(APIView):
+    """
+    Actividad global para administradores y chairs dentro de su ámbito.
+    La actividad individual es visible para el propio usuario, administradores
+    y chairs únicamente dentro de sus conferencias o sesiones.
+    """
+
+    CATEGORY_EVENTS = {
+        'loads': ('draft_created', 'submitted', 'camera_ready_uploaded'),
+        'edits': ('article_edited', 'review_updated'),
+        'reviews': (
+            'review_draft_saved',
+            'review_received',
+            'reviewer_assigned',
+        ),
+        'verdicts': ('final_verdict',),
+    }
+
+    def get(self, request, user_id=None):
+        requester_id = getattr(request, 'user_id', None)
+
+        if not requester_id:
+            return JsonResponse(
+                {'error': 'Usuario no autenticado'},
+                status=401,
+            )
+
+        requester = User.objects.filter(pk=requester_id).first()
+
+        if requester is None:
+            return JsonResponse(
+                {'error': 'Usuario no autenticado'},
+                status=401,
+            )
+
+        is_admin = requester.role == 'admin'
+
+        # Un chair puede estar asignado a una conferencia, a sesiones o a ambas.
+        chair_scope = (
+            Q(article__session__conference__chairs__id=requester.id)
+            | Q(article__session__chairs__id=requester.id)
+        )
+
+        has_chair_scope = (
+            requester.conferences.exists()
+            or requester.session.exists()
+        )
+
+        events = ArticleHistory.objects.select_related(
+            'created_by',
+            'reviewed_by',
+            'article',
+            'article__session',
+            'article__session__conference',
+        )
+
+        target_user = None
+
+        if user_id is None:
+            # Actividad global: el admin ve todo; el chair, solo su ámbito.
+            if not is_admin:
+                if not has_chair_scope:
+                    return JsonResponse(
+                        {
+                            'error': (
+                                'No tenés permisos para consultar '
+                                'la actividad global'
+                            )
+                        },
+                        status=403,
+                    )
+
+                events = events.filter(chair_scope)
+
+        else:
+            target_user = User.objects.filter(pk=user_id).first()
+
+            if target_user is None:
+                return JsonResponse(
+                    {'error': 'Usuario no encontrado'},
+                    status=404,
+                )
+
+            # Cada usuario puede consultar su propio historial.
+            # Un admin puede consultar el historial de cualquiera.
+            # Un chair puede consultar a otra persona solo en su ámbito.
+            if not is_admin and requester.id != target_user.id:
+                if not has_chair_scope:
+                    return JsonResponse(
+                        {
+                            'error': (
+                                'No tenés permisos para consultar '
+                                'la actividad de este usuario'
+                            )
+                        },
+                        status=403,
+                    )
+
+                events = events.filter(chair_scope)
+
+            events = events.filter(
+                Q(created_by_id=target_user.id)
+                | Q(
+                    event_type='reviewer_assigned',
+                    reviewed_by_id=target_user.id,
+                )
+            )
+        events = events.distinct().order_by('-created_at', '-id')
+
+        search = request.query_params.get('search', '').strip()
+
+        if search:
+            events = events.filter(
+                Q(article__title__icontains=search)
+                | Q(created_by__full_name__icontains=search)
+                | Q(created_by__email__icontains=search)
+                | Q(reviewed_by__full_name__icontains=search)
+                | Q(reviewed_by__email__icontains=search)
+            )
+
+        conference_id = request.query_params.get('conference_id')
+
+        if conference_id and conference_id != 'all':
+            try:
+                conference_id = int(conference_id)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {'error': 'conference_id debe ser un número entero'},
+                    status=400,
+                )
+
+            # Este filtro reduce los eventos autorizados; no amplía
+            # el alcance de un chair.
+            events = events.filter(
+                article__session__conference_id=conference_id,
+            )
+
+        days_param = request.query_params.get('days')
+
+        if days_param not in (None, ''):
+            try:
+                days = int(days_param)
+            except (TypeError, ValueError):
+                return JsonResponse(
+                    {'error': 'days debe ser un número entero'},
+                    status=400,
+                )
+
+            if days < 0:
+                return JsonResponse(
+                    {'error': 'days no puede ser negativo'},
+                    status=400,
+                )
+
+            if days > 0:
+                since = timezone.now() - timedelta(days=days)
+                events = events.filter(created_at__gte=since)
+
+        summary = events.aggregate(
+            total=Count('id', distinct=True),
+            loads=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['loads']
+                ),
+            ),
+            edits=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['edits']
+                ),
+            ),
+            reviews=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['reviews']
+                ),
+            ),
+            verdicts=Count(
+                'id',
+                distinct=True,
+                filter=Q(
+                    event_type__in=self.CATEGORY_EVENTS['verdicts']
+                ),
+            ),
+        )
+
+        category = request.query_params.get('category', 'all')
+
+        if category != 'all':
+            event_types = self.CATEGORY_EVENTS.get(category)
+
+            if event_types is None:
+                return JsonResponse(
+                    {'error': 'Categoría inválida'},
+                    status=400,
+                )
+
+            events = events.filter(event_type__in=event_types)
+
+        try:
+            page = max(int(request.query_params.get('page', 1)), 1)
+            size = min(
+                max(int(request.query_params.get('size', 25)), 1),
+                100,
+            )
+        except (TypeError, ValueError):
+            return JsonResponse(
+                {'error': 'page y size deben ser números enteros'},
+                status=400,
+            )
+
+        count = events.count()
+        start = (page - 1) * size
+        page_events = events[start:start + size]
+
+        labels = {
+            'draft_created': 'Carga',
+            'submitted': 'Carga',
+            'article_edited': 'Edición',
+            'review_updated': 'Edición',
+            'review_draft_saved': 'Revisión',
+            'review_received': 'Revisión',
+            'reviewer_assigned': 'Revisión',
+            'final_verdict': 'Veredicto',
+            'camera_ready_uploaded': 'Carga',
+        }
+
+        results = []
+
+        for event in page_events:
+            article = event.article
+            session = article.session
+            conference = session.conference if session else None
+
+            results.append({
+                'id': event.id,
+                'event_type': event.event_type,
+                'category': labels.get(
+                    event.event_type,
+                    'Actividad',
+                ),
+                'created_at': event.created_at,
+                'metadata': event.metadata or {},
+                'verdict': (
+                    event.metadata.get('status')
+                    if event.event_type == 'final_verdict'
+                    else None
+                ),
+                'user': (
+                    {
+                        'id': event.created_by.id,
+                        'full_name': event.created_by.full_name,
+                        'email': event.created_by.email,
+                    }
+                    if event.created_by
+                    else None
+                ),
+                'reviewed_by': (
+                    {
+                        'id': event.reviewed_by.id,
+                        'full_name': event.reviewed_by.full_name,
+                        'email': event.reviewed_by.email,
+                    }
+                    if event.reviewed_by
+                    else None
+                ),
+                'article': {
+                    'id': article.id,
+                    'title': article.title,
+                },
+                'conference': (
+                    {
+                        'id': conference.id,
+                        'title': conference.title,
+                    }
+                    if conference
+                    else None
+                ),
+                'session': (
+                    {
+                        'id': session.id,
+                        'title': session.title,
+                    }
+                    if session
+                    else None
+                ),
+            })
+
+        response_data = {
+            'count': count,
+            'page': page,
+            'size': size,
+            'summary': summary,
+            'results': results,
+        }
+
+        if target_user is not None:
+            response_data['user'] = {
+                'id': target_user.id,
+                'full_name': target_user.full_name,
+                'email': target_user.email,
+                'affiliation': target_user.affiliation,
+                'role': target_user.role,
+                'is_active': target_user.is_active,
+            }
+
+        return JsonResponse(response_data)
 
 class DisableCheckAPI(APIView):
     permission_classes = [IsAdminUser]
@@ -143,15 +485,29 @@ class UpdateUserStatusAPI(APIView):
         if not is_active and user.id == request.user_id:
             return JsonResponse({'error': 'No podés deshabilitar tu propia cuenta.'}, status=400)
 
+        # Grupo 3 (2026): al deshabilitar, el motivo es obligatorio (lo ve el admin y el usuario).
+        reason = None
+        if not is_active:
+            reason = clean_disable_reason(request.data.get('reason'))
+            if reason is None:
+                return JsonResponse({
+                    'error': f'El motivo es obligatorio y debe tener entre {DISABLE_REASON_MIN_LENGTH} '
+                             f'y {DISABLE_REASON_MAX_LENGTH} caracteres.',
+                    'code': 'invalid_disable_reason',
+                }, status=400)
+
+        admin = User.objects.filter(pk=request.user_id).first()
         summary = {}
         with transaction.atomic():
             if is_active:
                 # Al rehabilitar solo cambia el estado: no se restauran roles.
                 user.is_active = True
                 user.save(update_fields=['is_active'])
+                close_disable_records(user, admin)
+                # El reclamo pendiente no se resuelve: el admin todavía tiene que responderle por email.
             else:
                 try:
-                    summary = disable_user(user)
+                    summary = disable_user(user, reason, admin)
                 except ChairConflictError as error:
                     return JsonResponse({
                         'error': 'No se puede deshabilitar al usuario: es el único chair de las siguientes conferencias o sesiones.',
@@ -167,9 +523,69 @@ class UpdateUserStatusAPI(APIView):
                 'affiliation': user.affiliation,
                 'role': user.role,
                 'is_active': user.is_active,
+                **disable_reason_data(current_disable_record(user)),
             },
             **summary,
         }, status=200)
+
+# Grupo 3 (2026): el usuario deshabilitado envía un reclamo (ruta pública).
+class AccountAppealAPI(APIView):
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        try:
+            user = get_user_from_appeal_token(request.data.get('appeal_token'))
+            appeal = create_appeal(
+                user,
+                clean_message(request.data.get('message')),
+                clean_reason(request.data.get('reason')),
+            )
+        except AppealError as error:
+            return JsonResponse({'error': str(error), 'code': error.code}, status=error.status)
+
+        return JsonResponse({
+            'message': 'Reclamo enviado. El administrador te responderá por correo.',
+            'id': appeal.id,
+        }, status=201)
+
+
+# Grupo 3 (2026): el admin marca el reclamo como resuelto.
+class ResolveAccountAppealAPI(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, appeal_id):
+        appeal = AccountAppeal.objects.select_related('user').filter(pk=appeal_id).first()
+        if appeal is None:
+            return JsonResponse({'error': 'Reclamo no encontrado'}, status=404)
+
+        resolve_appeal(appeal, User.objects.get(pk=request.user_id))
+        return JsonResponse({
+            'id': appeal.id,
+            'resolved_at': appeal.resolved_at.isoformat(),
+        }, status=200)
+
+
+# Grupo 3 (2026): el admin responde el reclamo y se envía por correo al usuario.
+class RespondAccountAppealAPI(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, appeal_id):
+        appeal = AccountAppeal.objects.select_related('user').filter(pk=appeal_id).first()
+        if appeal is None:
+            return JsonResponse({'error': 'Reclamo no encontrado'}, status=404)
+
+        try:
+            send_appeal_response(appeal, request.data.get('response'), User.objects.get(pk=request.user_id))
+        except AppealError as error:
+            return JsonResponse({'error': str(error), 'code': error.code}, status=error.status)
+
+        return JsonResponse({
+            'id': appeal.id,
+            'resolved_at': appeal.resolved_at.isoformat(),
+            'response_sent_at': appeal.response_sent_at.isoformat(),
+        }, status=200)
+
 
 class ChairReplacementRequestAPI(APIView):
     permission_classes = [IsAdminUser]
@@ -439,8 +855,18 @@ class UpdateUserPasswordAPI(APIView):
 class GetSessionReviewersAPI(APIView):
     permission_classes = [IsConferenceChair]
 
-    def get(self, request, session_id, *args, **kwargs):
-        reviewers = User.objects.filter(role="user", deleted=False, is_active=True)
-        ## reviewers = reviewers.exclude(session__id=session_id) # excluye al chair de la sesion
-        serializer = UserSerializer(reviewers, many=True)
-        return Response(serializer.data, status=200)
+    def get(self, request, session_id):
+        invitation_subquery = ReviewerInvitation.objects.filter(
+            user=OuterRef('pk'),
+            session_id=session_id
+        ).values('status')[:1]
+
+        reviewers = User.objects.filter(
+            role="user",
+            deleted=False,
+            is_active=True,
+        ).annotate(
+            invitation_status=Subquery(invitation_subquery)
+        ).values('id', 'full_name', 'email', 'invitation_status')
+
+        return Response(list(reviewers))
