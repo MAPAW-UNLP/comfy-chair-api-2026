@@ -7,7 +7,7 @@ from rest_framework import generics, status
 from .models import User
 from .serializers import UserSerializer, LoginSerializer
 from reviewer.models import Review, Bid
-from django.db.models import OuterRef, Subquery, Exists
+from django.db.models import Count, Exists, OuterRef, Q, Subquery
 from django.db import transaction
 from chair.models import ReviewAssignment
 from django.views.decorators.csrf import csrf_exempt
@@ -45,8 +45,8 @@ from .appeals import (
 )
 from .models import AccountAppeal
 from conference_session.models import Session
+from .access import IsConferenceChair, author_articles
 from article.models import Article, ArticleHistory
-from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
 from chair.models import ReviewerInvitation
 
@@ -457,7 +457,7 @@ class UserActivityAPI(APIView):
             }
 
         return JsonResponse(response_data)
-    
+
 class DisableCheckAPI(APIView):
     permission_classes = [IsAdminUser]
 
@@ -638,10 +638,10 @@ class GetUserFullDataAPI(APIView):
         ).values('score', 'opinion')[:1]
 
         # Artículos donde el usuario es autor
-        authored_articles = Article.objects.filter(authors=usuario).select_related('session__conference')
+        authored_articles = author_articles(usuario).exclude(session=None).select_related('session__conference')
 
         # Artículos asignados al usuario como revisor
-        assigned_reviews = ReviewAssignment.objects.filter(reviewer=usuario).annotate(
+        assigned_reviews = ReviewAssignment.objects.filter(reviewer=usuario, deleted=False).exclude(article__session=None).annotate(
             score=Subquery(reviews_subquery.values('score')),
             opinion=Subquery(reviews_subquery.values('opinion'))
         ).select_related('article__session__conference')
@@ -853,6 +853,8 @@ class UpdateUserPasswordAPI(APIView):
         return JsonResponse({'message': 'Contraseña actualizada correctamente.'}, status=200)
 
 class GetSessionReviewersAPI(APIView):
+    permission_classes = [IsConferenceChair]
+
     def get(self, request, session_id):
         invitation_subquery = ReviewerInvitation.objects.filter(
             user=OuterRef('pk'),

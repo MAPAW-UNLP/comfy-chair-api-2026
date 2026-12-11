@@ -2,9 +2,10 @@ import zipfile
 import io
 from datetime import date
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Count
 from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, status
+from rest_framework.exceptions import NotFound
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.http import FileResponse, Http404, HttpResponse
@@ -18,9 +19,9 @@ from conference_session.models import (
 from .serializers import ArticleSerializer, ArticleDeletionRequestSerializer, ArticleHistorySerializer, ArticleFileSerializer
 from .permissions import IsArticleAuthor
 from .validators import ArticleCompletenessValidator
-from rest_framework.exceptions import NotAuthenticated, PermissionDenied
 from reviewer.conflicts import is_article_author
 from pathlib import Path
+from user.access import authenticated_user, chair_conferences, reviewer_conferences
 
 # Acciones de detalle que solo puede ver/tocar un autor del artículo cuando
 # este está en borrador (ver IsArticleAuthor y get_queryset).
@@ -70,14 +71,15 @@ def _resolve_user(request):
 
 
 def _visible_articles(queryset, request):
-    # Un borrador ajeno no se muestra; el propio borrador del usuario
-    # autenticado sí, mezclado con el resto, igual que un artículo en
-    # cualquier otro estado.
-    user = _resolve_user(request)
-    if user is None:
-        return queryset.exclude(status="draft")
+    # Authors see their articles; chairs and reviewers see submitted articles
+    # only in conferences where they hold the corresponding role.
+    user = authenticated_user(request)
+    if user.role == 'admin':
+        return queryset
+    readable_conferences = chair_conferences(user).values('pk').union(reviewer_conferences(user).values('pk'))
     return queryset.filter(
-        Q(authors=user) | Q(corresponding_author=user) | ~Q(status="draft")
+        Q(authors=user) | Q(corresponding_author=user) |
+        (Q(session__conference__in=readable_conferences) & ~Q(status='draft'))
     ).distinct()
 
 
@@ -119,9 +121,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
         })
 
     def get_permissions(self):
-        if self.action in _AUTHOR_ONLY_ACTIONS:
-            return [IsArticleAuthor()]
-        return super().get_permissions()
+        return [IsArticleAuthor()]
 
     def get_queryset(self):
         queryset = super().get_queryset()
@@ -132,46 +132,33 @@ class ArticleViewSet(viewsets.ModelViewSet):
             # sí, mezclado con el resto, igual que cualquier otro artículo.
             return _visible_articles(queryset, self.request)
 
+        user = authenticated_user(self.request)
+        if self.detail and self.action != 'history' and user.role != 'admin':
+            return queryset.filter(~Q(status='draft') | Q(authors=user) | Q(corresponding_author=user)).distinct()
+
         return queryset
 
     @action(detail=True, methods=["get"])
     def history(self, request, pk=None):
-        article = self.get_object()
-        user = _resolve_user(request)
-
-        if user is None:
-            raise NotAuthenticated("Usuario no autenticado.")
-
-        if user.role != 'admin':
-            session = article.session
-
-            is_session_chair = (
-                session is not None
-                and session.chairs.filter(
-                    pk=user.pk,
-                    is_active=True,
-                    deleted=False,
-                ).exists()
-            )
-            is_conference_chair = (
-                session is not None
-                and session.conference.chairs.filter(
-                    pk=user.pk,
-                    is_active=True,
-                    deleted=False,
-                ).exists()
-            )
-
-            if not is_session_chair and not is_conference_chair:
-                raise PermissionDenied(
-                    "Solo los chairs de la sesión o conferencia pueden ver este historial."
-                )
-
+        try:
+            article = self.get_object()
+        except Http404 as exc:
+            raise NotFound(
+                "No se encontró el artículo solicitado para consultar su historial."
+            ) from exc
         events = article.history_events.select_related(
             'created_by',
             'reviewed_by',
         ).order_by('created_at', 'id')
         return Response(ArticleHistorySerializer(events, many=True).data)
+
+    @action(detail=False, methods=['get'], url_path='review-counts')
+    def review_counts(self, request):
+        # Authors need counts, not access to the chair's review listing.
+        articles = _visible_articles(self.get_queryset(), request).annotate(
+            review_count=Count('review', filter=Q(review__is_published=True), distinct=True),
+        )
+        return Response(list(articles.values('id', 'review_count')))
 
     # ------------------------------------------------------------
     # GRUPO 1 - Endpoint para el alta de un articulo
@@ -217,7 +204,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             self.perform_create(serializer)
             created_article = serializer.instance
-            
+
             ArticleHistory.objects.create(
                 article=created_article,
                 event_type=('draft_created' if created_article.status == 'draft' else 'submitted'),
@@ -278,7 +265,7 @@ class ArticleViewSet(viewsets.ModelViewSet):
                     'title': instance.title,
                     'status': instance.status,
                 },
-            )   
+            )
 
         return Response(self.get_serializer(instance).data)
 
