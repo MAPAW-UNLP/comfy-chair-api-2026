@@ -30,10 +30,10 @@ class ConferenceUsersActionTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         requester = User.objects.create(
-            email="requester@example.com",
-            full_name="Requester",
-            affiliation="MAPAW",
-            role="user",
+            email='requester@example.com',
+            full_name='Requester',
+            affiliation='MAPAW',
+            role='admin',
         )
         self.client.force_authenticate(user=requester)
         token = jwt.encode(
@@ -591,4 +591,3 @@ class ConferencePeriodsTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200)
-

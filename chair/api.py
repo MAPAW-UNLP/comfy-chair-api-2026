@@ -14,23 +14,23 @@ from rest_framework.views import APIView
 from django.db.models import Count
 from django.db import transaction
 from .helper import createHistoryEvent
+from user.access import IsConferenceChair, authenticated_user, chair_conferences
 from django.core.mail import send_mail
 from django.conf import settings
 
 class ChairAPI(APIView):
+    permission_classes = [IsConferenceChair]
     def get(self, request):
         return JsonResponse({'message': 'Chair endpoint working!'})
 
 
 class CreateReviewAssignmentAPI(APIView):
+    permission_classes = [IsConferenceChair]
+    chair_article_body = True
     def post(self, request):
         reviewer_id = request.data.get("reviewer")
         article_id = request.data.get("article")
-        actor = getattr(request, 'auth_user', None)
-
-        if actor is None:
-            actor_id = getattr(request, 'user_id', None)
-            actor = User.objects.filter(pk=actor_id).first() if actor_id else None
+        actor = authenticated_user(request)
         
         if not reviewer_id or not article_id:
             # Mensaje en español, pero estructura en inglés
@@ -55,6 +55,7 @@ class CreateReviewAssignmentAPI(APIView):
 
 
 class DeleteReviewAssignmentAPI(APIView):
+    permission_classes = [IsConferenceChair]
     def delete(self, request, *args, **kwargs):
         reviewer_id = kwargs.get('reviewer_id')
         article_id = kwargs.get('article_id')
@@ -92,7 +93,7 @@ class InviteReviewerAPI(APIView):
                 return Response({'error': 'El usuario ya tiene una invitación para esta sesión'}, status=400)
 
             return Response({'message': 'Invitación enviada exitosamente'}, status=201)
-            
+
         except Session.DoesNotExist:
             return Response({'error': 'Sesión no encontrada'}, status=404)
         except User.DoesNotExist:
@@ -157,6 +158,8 @@ class AvailableReviewersAPI(APIView):
     Devuelve todos los revisores disponibles y asignados, priorizados según el interés.
     """
 
+    permission_classes = [IsConferenceChair]
+
     def get(self, request, article_id):
         article = get_object_or_404(Article, pk=article_id)
 
@@ -216,6 +219,7 @@ class AvailableReviewersAPI(APIView):
     
     
 class CutoffSelectionAPI(APIView):
+    permission_classes = [IsConferenceChair]
     def post(self, request, session_id):
         percentage = request.data.get("percentage", 100)
         # Validación de porcentaje
@@ -312,6 +316,8 @@ class ScoreThresholdSelectionAPI(APIView):
     }
     """
 
+    permission_classes = [IsConferenceChair]
+
     def post(self, request, session_id):
         # Obtener el valor de corte (cutoff score)
         cutoff_score = request.data.get("cutoff_score")
@@ -394,6 +400,8 @@ class ArticleReviewsAPI(APIView):
     incluyendo datos del revisor.
     """
 
+    permission_classes = [IsConferenceChair]
+
     def get(self, request, article_id):
         # Verificar si el artículo existe
         article = get_object_or_404(Article, id=article_id)
@@ -442,6 +450,8 @@ class ReviewedArticlesWithStatusAPI(APIView):
     """
     Devuelve la lista de artículos aceptados o rechazados de una sesión
     """
+    permission_classes = [IsConferenceChair]
+
     def get(self, request, session_id):
         # Captura el parámetro status de la URL (ej: ?status=accepted)
         status = request.query_params.get('status') 
@@ -481,8 +491,12 @@ class ReviewedArticlesAPI(APIView):
     """
     Devuelve lista de artículos que tienen al menos una revisión publicada.
     """
+    permission_classes = [IsConferenceChair]
+    chair_conference_query = True
+
     def get(self, request):
         session_id = request.query_params.get("session_id")
+        conference_id = request.query_params.get("conference_id")
 
         articles = (
             Article.objects
@@ -491,8 +505,14 @@ class ReviewedArticlesAPI(APIView):
             .distinct()
         )
 
+        user = authenticated_user(request)
+        if user.role != 'admin':
+            articles = articles.filter(session__conference__in=chair_conferences(user))
+
         if session_id:
             articles = articles.filter(session_id=session_id)
+        if conference_id:
+            articles = articles.filter(session__conference_id=conference_id)
 
         result = [
             {
